@@ -38,12 +38,15 @@ final class WorkspaceStats: @unchecked Sendable {
 
     private struct Known {
         var fullAt: TimeInterval
+        /// Just before git was last asked for the status.
+        var askedAt: TimeInterval
         var changes: UInt64?
         var stamp: GitStamp
         var status: WorkspaceStatus
         var files: [FileStamp?]
         var work: OwnWork
         var reading: Reading
+        var newLines: NewFileLines
     }
 
     private final class Entry {
@@ -80,11 +83,33 @@ final class WorkspaceStats: @unchecked Sendable {
         self.watcher = watcher
     }
 
+    /// The time `since` goes by.
+    var now: TimeInterval { clock() }
+
     /// `fresh` always runs `git status`: for a turn that just ended or someone looking right now.
-    func reading(_ target: Target, fresh: Bool = false) -> Reading {
+    /// `since` runs it unless that was already done after that moment and nothing has changed
+    /// from then on, so all who ask about the same finished turn share one answer.
+    func reading(_ target: Target, fresh: Bool = false, since: TimeInterval? = nil) -> Reading {
         let entry = entry(for: target)
         entry.lock.lock()
         defer { entry.lock.unlock() }
+        return read(target, entry, fresh: fresh, since: since)
+    }
+
+    /// Names of the files changed since the work's base, new ones included (`Review.changedPaths`).
+    /// As `reading` with `since`, or fresh without it. Nil when git can't tell.
+    func changedPaths(_ target: Target, since: TimeInterval? = nil) -> [String]? {
+        let entry = entry(for: target)
+        entry.lock.lock()
+        _ = read(target, entry, fresh: since == nil, since: since)
+        let known = entry.known
+        entry.lock.unlock()
+        guard let known, let base = known.work.baseCommit else { return nil }
+        return Review.changedPaths(at: target.path, status: known.status, baseCommit: base, git: git)
+    }
+
+    /// With the entry's lock held.
+    private func read(_ target: Target, _ entry: Entry, fresh: Bool, since: TimeInterval?) -> Reading {
         guard FileManager.default.fileExists(atPath: target.path) else {
             forget(entry)
             return Reading(folderExists: false)
@@ -102,8 +127,10 @@ final class WorkspaceStats: @unchecked Sendable {
         // Both taken before git looks, so a change made meanwhile shows up next time.
         let changes = watcher.changes(under: place.root)
         let stamp = GitStamp.read(place, base: target.base)
-        if let known, !fresh, let changes, changes == known.changes, stamp == known.stamp { return known.reading }
+        if let known, !fresh, let changes, changes == known.changes, stamp == known.stamp,
+           since.map({ Self.holds(known, since: $0, root: place.root) }) ?? true { return known.reading }
 
+        let askedAt = clock()
         guard let status = WorkspaceStatus.read(at: target.path, git: git) else {
             // Perhaps another repository in the same place by now: start over next time.
             forget(entry)
@@ -114,33 +141,41 @@ final class WorkspaceStats: @unchecked Sendable {
             entry.known = nil
             return Reading(uncommitted: status.uncommitted)
         }
-        entry.known = Known(fullAt: known?.fullAt ?? now, changes: changes, stamp: stamp, status: status, files: files,
-                            work: next.work, reading: next.reading)
+        entry.known = Known(fullAt: known?.fullAt ?? now, askedAt: askedAt, changes: changes, stamp: stamp, status: status, files: files,
+                            work: next.work, reading: next.reading, newLines: next.newLines)
         return next.reading
+    }
+
+    /// Whether `known` was read after `since` and still stands. The files are looked at too: the
+    /// system can be late to report a program that keeps one open while it writes.
+    private static func holds(_ known: Known, since: TimeInterval, root: String) -> Bool {
+        known.askedAt >= since && known.files == known.status.stamps(root: root)
     }
 
     /// Asks git only for what `known` can't answer. Nil when git failed on any of it, so a gap is
     /// neither shown as a number nor remembered.
     private func read(_ target: Target, place: GitPlace, status: WorkspaceStatus, files: [FileStamp?], stamp: GitStamp,
-                      known: Known?) -> (work: OwnWork, reading: Reading)? {
+                      known: Known?) -> (work: OwnWork, reading: Reading, newLines: NewFileLines)? {
         let sameHead = known.map { $0.stamp.refs == stamp.refs && $0.status.head == status.head && $0.status.branch == status.branch } ?? false
         guard let work = sameHead ? known?.work
                 : OwnWork.read(at: target.path, place: place, head: status.head, branch: status.branch, base: target.base, git: git) else { return nil }
-        var reading = Reading(uncommitted: status.uncommitted)
+        var reading = Reading(uncommitted: status.uncommitted), newLines = known?.newLines ?? NewFileLines()
         if let known, known.work.baseCommit == work.baseCommit, known.status == status, known.files == files {
             reading.diff = known.reading.diff
         } else if status.head != nil {
-            guard let diff = Review.diffStat(at: target.path, root: place.root, status: status, baseCommit: work.baseCommit, git: git) else { return nil }
+            let added = newLines.total(status.untracked, at: place.root)
+            guard let diff = Review.diffStat(at: target.path, root: place.root, status: status, baseCommit: work.baseCommit,
+                                             newLines: added, git: git) else { return nil }
             reading.diff = diff
         }
-        guard target.isWorktree else { return (work, reading) }
+        guard target.isWorktree else { return (work, reading, newLines) }
         if sameHead, let risk = known?.reading.risk {
             reading.risk = WorkAtRisk(uncommitted: status.uncommitted, unmerged: risk.unmerged, baseUnknown: risk.baseUnknown)
         } else {
             guard let risk = WorkAtRisk.evaluate(at: target.path, status: status, work: work, git: git) else { return nil }
             reading.risk = risk
         }
-        return (work, reading)
+        return (work, reading, newLines)
     }
 
     // MARK: - Entries
@@ -179,10 +214,10 @@ final class WorkspaceStats: @unchecked Sendable {
 
 private extension WorkspaceStatus {
     /// For the files whose contents the diff depends on: a second edit to a file that already
-    /// shows as changed leaves git's answer the same. Beyond `Review.untrackedLines`' limit new
+    /// shows as changed leaves git's answer the same. Beyond `NewFileLines`' limit new
     /// files only count as files.
     func stamps(root: String) -> [FileStamp?] {
-        (changed + untracked.prefix(50)).map { FileStamp((root as NSString).appendingPathComponent($0)) }
+        (changed + untracked.prefix(NewFileLines.maxFiles)).map { FileStamp((root as NSString).appendingPathComponent($0)) }
     }
 }
 

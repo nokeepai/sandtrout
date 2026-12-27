@@ -109,7 +109,7 @@ struct SubagentInspector: View {
         }
         let account = AccountStore.shared.given(spec.account, kind: spec.kind)
         let read = Task.detached(priority: .utility) {
-            let work = WorkFacts.read(at: spec.workPath, base: spec.baseBranch)
+            let work = WorkFacts.read(.init(spec))
             guard !Task.isCancelled, let id = spec.agentSessionId else { return (work, "") }
             let lines = AgentTranscript.conversation(kind: spec.kind, id: id, cwds: [spec.workPath, expandTilde(spec.cwd)],
                                                      root: account.homeDirectory)

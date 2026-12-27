@@ -379,9 +379,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func refreshDiffStats() {
         // In this order: a turn that can't be taken now stays due.
         guard !diffStatsInFlight, let turn = diffPace.next(at: ProcessInfo.processInfo.systemUptime) else { return }
-        let all = turn == .everyAgent
+        let onScreen = Set(store.visibleIDs)
         let agents = store.sessions.filter { session in
-            session.kind.isAgent && !session.spec.isCloud && (all || session.state == .working || session.id == store.selectedID)
+            guard session.kind.isAgent, !session.spec.isCloud else { return false }
+            if turn == .everyAgent || session.id == store.selectedID || session === store.inspectedHelper { return true }
+            return session.state == .working && (turn == .activeAgents || onScreen.contains(session.id))
         }
         guard !agents.isEmpty else { return }
         diffStatsInFlight = true
