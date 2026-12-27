@@ -47,10 +47,14 @@ final class ModelInUseTests: XCTestCase {
         XCTAssertEqual(thread, "t-1")
         XCTAssertEqual(settings.model, "acme-3")
         XCTAssertEqual(settings.effort, .high)
-        let resumed = CodexAppServer.settings(inResumeReply: Data(#"{"id":1,"result":{"model":"acme-2","reasoningEffort":null}}"#.utf8))
+        guard case .response(id: 1, succeeded: true, settings: let resumed) = CodexAppServer.parse(Data(#"{"id":1,"result":{"model":"acme-2","reasoningEffort":null}}"#.utf8)) else {
+            return XCTFail("resumed")
+        }
         XCTAssertEqual(resumed?.model, "acme-2")
         XCTAssertNil(resumed?.effort)
-        XCTAssertNil(CodexAppServer.settings(inResumeReply: Data(#"{"id":1,"result":{}}"#.utf8)))
+        guard case .response(id: 1, succeeded: true, settings: nil) = CodexAppServer.parse(Data(#"{"id":1,"result":{}}"#.utf8)) else {
+            return XCTFail("a reply without a model")
+        }
     }
 
     func testAHookNamesTheAgentsModelAndNeverASubagents() {
