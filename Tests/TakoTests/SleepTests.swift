@@ -146,6 +146,87 @@ final class SleepTests: XCTestCase {
         XCTAssertNil(track(TerminalSession(spec: fork, resume: false)).spec.agentSessionId, "a fork learns its new id")
     }
 
+    // MARK: - Asleep to free memory
+
+    /// "front" is selected; the others are on the shelf, idle and with a conversation.
+    private func shelf(_ labels: [String]) -> MessagingFixture {
+        let f = MessagingFixture((["front"] + labels).map { ($0, .idle) })
+        for session in f.store.sessions {
+            session.summary = "Fixed the login bug"
+            if session.label != "front" { session.spec.minimized = true }
+        }
+        return f
+    }
+
+    func testNothingAnyoneIsInTheMiddleOfSleepsForMemory() {
+        let f = shelf(["api"]), store = f.store, api = f["api"], front = f["front"]
+        func check(_ why: String, _ change: () -> Void, undo: () -> Void) {
+            XCTAssertTrue(store.canSleepForMemory(api), "before: \(why)")
+            change()
+            XCTAssertFalse(store.canSleepForMemory(api), why)
+            undo()
+        }
+        XCTAssertFalse(store.canSleepForMemory(front), "selected")
+        check("a background shell", { api.backgroundShells = 1 }, undo: { api.backgroundShells = 0 })
+        check("a server", { api.ports = [3000] }, undo: { api.ports = [] })
+        check("a job sent to the background", {
+            api.backgroundJobs["1"] = BackgroundJob(what: "npm test", startedAt: Date().addingTimeInterval(1))
+        }, undo: { api.backgroundJobs = [:] })
+        check("a subagent", { api.runningSubagents = ["a": Subagent(type: "Explore", startedAt: Date())] }, undo: { api.runningSubagents = [:] })
+        check("a dialog", { f.surface("api").screen = FakeSurface.dialog }, undo: { f.surface("api").screen = nil })
+        check("a plan to approve", { api.pendingPlan = "1. Do it" }, undo: { api.pendingPlan = nil })
+        check("a cloud agent", { api.spec.cloud = true }, undo: { api.spec.cloud = nil })
+        check("nothing to resume", { api.summary = nil }, undo: { api.summary = "Fixed the login bug" })
+        check("at work", { api.apply(.processStarted, source: "test", force: .working) }, undo: { api.apply(.processStarted, source: "test", force: .idle) })
+        check("a message in the channel", { store.channelInbox[api.id] = [AgentMessage(text: "hi", from: nil)] }, undo: { store.channelInbox = [:] })
+        check("another agent waits for it", {
+            store.agentTools.waits[UUID()] = AgentWait(target: api.id, caller: front.id, goal: .output, regex: nil, seen: [], reply: { _ in })
+        }, undo: { store.agentTools.waits = [:] })
+        check("Sumi waits for it", { store.sumiWatches[api.id] = "then review" }, undo: { store.sumiWatches = [:] })
+        check("its parent waits for the result", { api.spec.delegatedBy = Delegator(session: front.id, label: "front") },
+              undo: { api.spec.delegatedBy?.reported = true })
+        XCTAssertTrue(store.canSleepForMemory(api), "a result that went back holds nothing")
+    }
+
+    func testTheGuardPutsOneAgentAtATimeToSleep() {
+        let f = shelf(["small", "big", "pinned", "burning"]), steward = Steward()
+        let saved = steward.policy, setting = AppSettings.memorySleepEnabled
+        steward.store = f.store
+        steward.policy.pinned = ["pinned"]
+        AppSettings.memorySleepEnabled = true
+        defer { steward.policy = saved; AppSettings.memorySleepEnabled = setting }
+        for session in f.store.sessions { steward.workCPU[session.id] = session.label == "burning" ? 80 : 0 }
+        let sizes: [String: UInt64] = ["front": 6, "small": 1, "big": 3, "pinned": 5, "burning": 4]
+        let footprints = Dictionary(uniqueKeysWithValues: f.store.sessions.map { ($0.id, (sizes[$0.label] ?? 0) << 30) })
+        let short = MemoryReading(pressure: .warning, available: 3 << 30, total: 24 << 30)
+        func asleep() -> [String] { f.store.sessions.filter(\.isAsleep).map(\.label) }
+
+        steward.noteMemory(short, footprints: footprints, now: Date())
+        XCTAssertEqual(asleep(), [], "idle for a moment only")
+        let later = Date().addingTimeInterval(400)
+        steward.noteMemory(short, footprints: footprints, now: later)
+        XCTAssertEqual(asleep(), ["big"])
+        steward.noteMemory(short, footprints: footprints, now: later + 3)
+        XCTAssertEqual(asleep(), ["big"], "one at a time")
+        steward.noteMemory(MemoryReading(pressure: .normal, available: 12 << 30, total: 24 << 30), footprints: footprints, now: later + 14)
+        XCTAssertEqual(asleep(), ["big"], "there is room again")
+        steward.noteMemory(short, footprints: footprints, now: later + 17)
+        XCTAssertEqual(Set(asleep()), ["big", "small"])
+        steward.noteMemory(short, footprints: footprints, now: later + 60)
+        XCTAssertEqual(Set(asleep()), ["big", "small"], "selected, pinned and busy ones stay awake")
+    }
+
+    func testTheGuardLeavesAgentsAloneWhenSwitchedOff() {
+        let f = shelf(["big"]), steward = Steward(), setting = AppSettings.memorySleepEnabled
+        steward.store = f.store
+        AppSettings.memorySleepEnabled = false
+        defer { AppSettings.memorySleepEnabled = setting }
+        steward.workCPU[f["big"].id] = 0
+        steward.noteMemory(MemoryReading(pressure: .critical, available: 1 << 30, total: 24 << 30), footprints: [f["big"].id: 3 << 30],
+                           now: Date().addingTimeInterval(400))
+        XCTAssertFalse(f["big"].isAsleep)
+    }
+
     // MARK: - Fixtures
 
     private func agent(_ label: String, kind: SessionKind = .claude, sumi: Bool = false,

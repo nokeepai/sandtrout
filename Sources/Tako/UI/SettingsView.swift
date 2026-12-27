@@ -24,6 +24,14 @@ enum AppSettings {
         set { defaults.set(newValue, forKey: "autoSleepEnabled") }
     }
 
+    /// While memory is short the steward puts the largest idle agents to sleep, whatever
+    /// `autoSleepEnabled` says about doing it by the clock. On for everyone: it only acts when
+    /// the Mac would otherwise swap.
+    static var memorySleepEnabled: Bool {
+        get { defaults.object(forKey: "memorySleepEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "memorySleepEnabled") }
+    }
+
     /// Fixes the auto-sleep default once, before the first launch writes any session state.
     static func settleAutoSleepDefault(existingInstall: Bool) {
         guard defaults.object(forKey: "autoSleepEnabled") == nil else { return }
@@ -96,6 +104,7 @@ private struct GeneralSettings: View {
     @State private var quickAsk = AppSettings.quickAskEnabled
     @State private var checkpoints = AppSettings.checkpointsEnabled
     @State private var autoSleep = AppSettings.autoSleepEnabled
+    @State private var memorySleep = AppSettings.memorySleepEnabled
     @State private var mode = AppSettings.defaultMode
     @State private var editor = Editors.preferred?.id ?? ""
     @AppStorage(SessionStore.sumiKindKey, store: SessionStore.sumiDefaults) private var sumiRaw: String?
@@ -159,6 +168,10 @@ private struct GeneralSettings: View {
             setting("Put idle agents to sleep", detail: "After 10 quiet minutes an agent's CLI quits to free memory; the next message wakes it in the same conversation. Agents with background tasks stay awake.") {
                 Toggle("Put idle agents to sleep", isOn: $autoSleep).labelsHidden()
                     .onChange(of: autoSleep) { AppSettings.autoSleepEnabled = autoSleep }
+            }
+            setting("Free memory when it runs short", detail: "When this Mac is short of memory, the largest idle agents go to sleep one at a time until there is room, even with the setting above off. The next message wakes them.") {
+                Toggle("Free memory when it runs short", isOn: $memorySleep).labelsHidden()
+                    .onChange(of: memorySleep) { AppSettings.memorySleepEnabled = memorySleep }
             }
             Text(BuildInfo.current.summary).font(Typeface.caption).foregroundStyle(Tone.faint).textSelection(.enabled)
         }
