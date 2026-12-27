@@ -24,7 +24,8 @@ final class FakeSurface: NSView, SessionSurface {
     }
     func readText(lastLines lines: Int) -> String { readViewport() }
     func performBinding(_ action: String) {}
-    func setOccluded(_ occluded: Bool) {}
+    private(set) var occluded: Bool?
+    func setOccluded(_ occluded: Bool) { self.occluded = occluded }
 
     static let dialog = "Bash command\n  rm -rf build\nDo you want to proceed?\n❯ 1. Yes\n  2. No, and tell Claude what to do\n"
 }

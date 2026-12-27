@@ -15,7 +15,11 @@ permissions:
   contents: read
 
 jobs:
+  ghosttykit:
+    uses: ./.github/workflows/ghosttykit.yml
+
   live:
+    needs: ghosttykit
     name: live (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -50,7 +54,7 @@ jobs:
             GhosttyKit.xcframework
             Resources/ghostty
             Resources/terminfo
-          key: ghosttykit-${{ hashFiles('scripts/build-ghosttykit.sh') }}
+          key: ${{ needs.ghosttykit.outputs.key }}
           fail-on-cache-miss: true
 
       - name: Restore Chromium

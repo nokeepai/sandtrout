@@ -92,6 +92,8 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
         wantsLayer = true
         LiveSurfaces.register(self)
         createSurface(launch)
+        // Ghostty defaults to visible, even before a tile or window exists.
+        updateOcclusion()
         updateTrackingAreas()
         registerForDraggedTypes([.fileURL, .string, .URL])
     }
@@ -544,8 +546,10 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
             }
         }
         syncSurfaceFocus()
-        updateOcclusion()
+        // A move to another window can change both display and backing scale.
+        // Queue those changes before the renderer prepares its first frame.
         updateDisplay()
+        updateOcclusion()
     }
 
     /// Points libghostty at the window's current display, so vsync follows the screen it is on.
