@@ -13,6 +13,9 @@ on:
       - "Resources/**"
       - "project.yml"
       - "scripts/embed-cef.sh"
+      - "scripts/build-ghosttykit.sh"
+      - "scripts/ghostty-hidden.patch"
+      - ".github/workflows/ghosttykit.yml"
       - "scripts/climb/**"
       - ".github/workflows/climb.yml"
   workflow_dispatch:
@@ -29,7 +32,18 @@ permissions:
   contents: read
 
 jobs:
+  ghosttykit:
+    uses: ./.github/workflows/ghosttykit.yml
+
+  baseline:
+    needs: ghosttykit
+    uses: ./.github/workflows/ghosttykit.yml
+    with:
+      climb-base: true
+      base: ${{ inputs.base || '' }}
+
   measure:
+    needs: [ghosttykit, baseline]
     runs-on: ${{ vars.MACOS_26_RUNNER || 'macos-26' }}
     timeout-minutes: 40
     steps:
@@ -46,7 +60,26 @@ jobs:
       - name: Tools
         run: brew install xcodegen
 
-      # macos.yml builds libghostty on main; a miss here means its cache expired: run it again.
+      # Cache versions include the paths. Restore in place and move
+      # aside before restoring head when the two inputs differ.
+      - name: Restore baseline libghostty
+        if: needs.baseline.outputs.key != needs.ghosttykit.outputs.key
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            GhosttyKit.xcframework
+            Resources/ghostty
+            Resources/terminfo
+          key: ${{ needs.baseline.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Keep the baseline library with its resources
+        if: needs.baseline.outputs.key != needs.ghosttykit.outputs.key
+        run: |
+          mkdir -p "$RUNNER_TEMP/climb/base-lib/Resources"
+          mv GhosttyKit.xcframework "$RUNNER_TEMP/climb/base-lib/"
+          mv Resources/ghostty Resources/terminfo "$RUNNER_TEMP/climb/base-lib/Resources/"
+
       - name: Restore libghostty
         uses: actions/cache/restore@v4
         with:
@@ -54,7 +87,7 @@ jobs:
             GhosttyKit.xcframework
             Resources/ghostty
             Resources/terminfo
-          key: ghosttykit-${{ hashFiles('scripts/build-ghosttykit.sh') }}
+          key: ${{ needs.ghosttykit.outputs.key }}
           fail-on-cache-miss: true
 
       - name: Restore Chromium
@@ -65,7 +98,8 @@ jobs:
 
       - name: Build both sides
         env:
-          BASE: ${{ inputs.base }}
+          CLIMB_BASE_COMMIT: ${{ needs.baseline.outputs.commit }}
+          DIFFERENT_LIBS: ${{ needs.baseline.outputs.key != needs.ghosttykit.outputs.key }}
         run: scripts/climb/build-sides.sh "$RUNNER_TEMP/climb"
 
       - name: Settle the machine

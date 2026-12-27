@@ -11,12 +11,11 @@ OUT=$1
 mkdir -p "$OUT/base" "$OUT/head"
 cd "$ROOT"
 HEAD_COMMIT=$(git rev-parse HEAD)
-if [ -n "${BASE:-}" ]; then
-  BASE_COMMIT=$(git rev-parse --verify "origin/$BASE^{commit}" 2>/dev/null || git rev-parse --verify "$BASE^{commit}")
-elif [[ "${GITHUB_REF_NAME:-}" == climb/aa* ]]; then
-  BASE_COMMIT=$HEAD_COMMIT
-else
-  BASE_COMMIT=$(git merge-base origin/main HEAD)
+BASE_COMMIT=${CLIMB_BASE_COMMIT:-$("$HERE/base.sh")}
+if [ -z "${DIFFERENT_LIBS:-}" ]; then
+  DIFFERENT_LIBS=false
+  git diff --quiet "$BASE_COMMIT" "$HEAD_COMMIT" -- scripts/build-ghosttykit.sh scripts/ghostty-hidden.patch \
+    Resources/tako-defaults.conf Resources/tako-style.conf || DIFFERENT_LIBS=true
 fi
 echo "CLIMB_BASE_COMMIT=$BASE_COMMIT
 CLIMB_HEAD_COMMIT=$HEAD_COMMIT" > "$OUT/commits.env"
@@ -35,15 +34,24 @@ prepare() { # commit
   for file in "${PROBES[@]}"; do
     cmp "$TREE/$file" "$file" || { echo "error: $file differs between the sides; regenerate scripts/climb/instrument.patch"; exit 1; }
   done
-  cmp "$TREE/scripts/build-ghosttykit.sh" scripts/build-ghosttykit.sh \
-    || { echo "error: the sides use different libghostty builds, which this workflow can't compare"; exit 1; }
 }
 
 build() { # name
   local start=$SECONDS log="$OUT/build-$1.log" app="$TREE/build/DerivedData/Build/Products/Release/Tako.app"
-  # libghostty isn't in git; both sides link the cached build of it.
-  cp -Rc GhosttyKit.xcframework "$TREE/"
-  cp -Rc Resources/ghostty Resources/terminfo "$TREE/Resources/"
+  local lib="$ROOT"
+  if [ "$1" = base ] && [ "$DIFFERENT_LIBS" = true ]; then
+    lib="$OUT/base-lib"
+    # CI restores the Xcode 16 job's cache. Locally, build from the
+    # historical script in the baseline's own checkout.
+    if [ -z "${CLIMB_BASE_COMMIT:-}" ]; then
+      "$TREE/scripts/build-ghosttykit.sh"
+      lib="$TREE"
+    fi
+  fi
+  if [ "$lib" != "$TREE" ]; then
+    cp -Rc "$lib/GhosttyKit.xcframework" "$TREE/"
+    cp -Rc "$lib/Resources/ghostty" "$lib/Resources/terminfo" "$TREE/Resources/"
+  fi
   (cd "$TREE" && xcodegen generate >/dev/null && xcodebuild -project Tako.xcodeproj -scheme Tako -configuration Release \
     -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO build) > "$log" 2>&1 \
     || { grep -E "error:|BUILD FAILED" "$log" | sort -u; exit 1; }
@@ -63,7 +71,7 @@ prepare "$BASE_COMMIT"; BASE_SOURCES=$(sources); build base
 prepare "$HEAD_COMMIT"; HEAD_SOURCES=$(sources); build head
 {
   echo "Base $(git log -1 --format='%h %s' "$BASE_COMMIT"), head $(git log -1 --format='%h %s' "$HEAD_COMMIT")."
-  if [ "$BASE_SOURCES" = "$HEAD_SOURCES" ]; then
+  if [ "$BASE_SOURCES" = "$HEAD_SOURCES" ] && [ "$DIFFERENT_LIBS" = false ]; then
     echo "Same sources on both sides (A/A, built twice): any difference below is noise."
   fi
 } | tee "$OUT/sides.txt"
