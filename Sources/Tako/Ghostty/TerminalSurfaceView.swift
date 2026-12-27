@@ -337,7 +337,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
 
     /// The visible rows only: cheap enough to poll for previews.
     func readViewport() -> String {
-        read(GHOSTTY_POINT_VIEWPORT) ?? ""
+        read(GHOSTTY_POINT_VIEWPORT) { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
     /// Returns the last `lines` lines of the screen including scrollback.
@@ -346,18 +346,14 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
         // The active area is the bottom screenful, so most reads never copy the scrollback. Its
         // first line may be the tail of a row wrapped from above, so it answers only when it
         // holds more than `count` lines.
-        let active = Self.lines(read(GHOSTTY_POINT_ACTIVE) ?? "")
-        if active.count > count { return active.suffix(count).joined(separator: "\n") }
-        return Self.lines(read(GHOSTTY_POINT_SCREEN) ?? "").suffix(count).joined(separator: "\n")
+        if let active = read(GHOSTTY_POINT_ACTIVE, { TextTail($0, lines: count) }), active.isCut { return active.text }
+        // libghostty 1.3.1 can't start a read partway down the scrollback: it clamps an exact y to
+        // the visible rows whatever the tag. So it lays out all of it, and only the end is taken.
+        return read(GHOSTTY_POINT_SCREEN) { TextTail($0, lines: count) }?.text ?? ""
     }
 
-    /// Lines without the blank ones at the bottom.
-    private static func lines(_ text: String) -> [Substring] {
-        Array(text.split(separator: "\n", omittingEmptySubsequences: false)
-            .reversed().drop(while: { $0.trimmingCharacters(in: .whitespaces).isEmpty }).reversed())
-    }
-
-    private func read(_ tag: ghostty_point_tag_e) -> String? {
+    /// `take` gets libghostty's own copy of the text, which is gone once it returns.
+    private func read<Value>(_ tag: ghostty_point_tag_e, _ take: (UnsafeRawBufferPointer) -> Value) -> Value? {
         guard let surface else { return nil }
         var text = ghostty_text_s()
         let selection = ghostty_selection_s(
@@ -366,7 +362,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
             rectangle: false)
         guard ghostty_surface_read_text(surface, selection, &text) else { return nil }
         defer { ghostty_surface_free_text(surface, &text) }
-        return String(cString: text.text)
+        return take(UnsafeRawBufferPointer(start: text.text, count: Int(text.text_len)))
     }
 
     func performBinding(_ action: String) {

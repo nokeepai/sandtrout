@@ -44,10 +44,12 @@ final class StartupWatch {
             timer = nil
             return
         }
-        for session in starting { session.checkTrustPrompt() }
+        // Both checks go by one look at each screen.
+        let looks = starting.map { (session: $0, screen: ScreenLook($0.surface)) }
+        for look in looks { look.session.checkTrustPrompt(look: look.screen) }
         // The prompt alone isn't enough: a resumed terminal can show an old one, so its process
         // must be there too, as the poll has it.
-        let drawn = starting.filter { $0.state == .starting && $0.showsAgentPrompt }
+        let drawn = looks.filter { $0.session.state == .starting && $0.session.showsAgentPrompt(on: $0.screen) }.map { $0.session }
         guard !drawn.isEmpty, Date().timeIntervalSince(lookedAt) >= Self.processInterval else { return }
         lookedAt = Date()
         processes { [found] snapshots in
