@@ -25,6 +25,35 @@ final class SidebarRenderTests: XCTestCase {
         }
     }
 
+    func testTheGroupsBuiltOncePerRefreshMatchTheStoresLookups() {
+        func other(_ label: String, _ kind: SessionKind, _ change: (inout LaunchSpec) -> Void = { _ in }) -> TerminalSession {
+            var spec = LaunchSpec(label: label, kind: kind, cwd: "/tmp")
+            change(&spec)
+            return TerminalSession(spec: spec, resume: false)
+        }
+        let one = session("one"), two = session("two")
+        let sumi = other("sumi", .claude) { $0.sumi = true }
+        let helper = other("helper", .claude) { $0.chromeHelperFor = one.id }
+        let sessions = [
+            other("loose", .browser), one, other("ones", .browser) { $0.owner = one.id }, helper, two, sumi,
+            other("sumis", .browser) { $0.owner = sumi.id }, other("orphan", .browser) { $0.owner = UUID() },
+            other("again", .browser) { $0.owner = one.id }, other("web", .server) { $0.owner = two.id }, other("shell", .shell),
+        ]
+        defer { sessions.forEach { $0.terminate() } }
+        let store = SessionStore(previewSessions: sessions)
+        let groups = store.sidebarGroups
+        XCTAssertEqual(groups.projects.map(\.name), store.projects.map(\.name))
+        XCTAssertEqual(groups.projects.flatMap(\.agents).map(\.id), [one.id, two.id])
+        for agent in [one, two, sumi, helper] {
+            XCTAssertEqual(groups.chromeHelpers(of: agent).map(\.id), store.chromeHelpers(ownedBy: agent).map(\.id))
+            XCTAssertEqual(groups.browsers(of: agent).map(\.id), store.browsers(ownedBy: agent).map(\.id))
+        }
+        XCTAssertEqual(groups.browsers(of: one).map(\.label), ["ones", "again"])
+        XCTAssertEqual(groups.looseBrowsers.map(\.id), store.looseBrowsers.map(\.id))
+        XCTAssertEqual(groups.utilities.map(\.id), store.utilities.map(\.id))
+        XCTAssertEqual(store.navigationOrder.map(\.label), ["one", "helper", "ones", "again", "two", "web", "shell", "loose", "sumis", "orphan"])
+    }
+
     func testAStoreChangeOnlyRedrawsTheRowsItConcerns() throws {
         let sessions = ["one", "two", "three", "four", "five", "six"].map(session)
         defer { sessions.forEach { $0.terminate() } }

@@ -374,6 +374,9 @@ final class SessionStore: ObservableObject {
         return sessions.filter { $0.kind == .browser && !($0.spec.owner.map(agents.contains) ?? false) }
     }
 
+    /// Everything the sidebar lists, gathered in one pass over the sessions instead of one per row.
+    var sidebarGroups: SidebarGroups { SidebarGroups(sessions: sessions, projects: projects) }
+
     // MARK: - Child changes
 
     /// Rows observe their own session, so the store only re-publishes when something its own
@@ -695,7 +698,9 @@ final class SessionStore: ObservableObject {
 
     /// Sidebar order: agents by project, then servers and shells.
     var navigationOrder: [TerminalSession] {
-        projects.flatMap { $0.agents.flatMap { [$0] + chromeHelpers(ownedBy: $0) + browsers(ownedBy: $0) } } + utilities + looseBrowsers
+        let groups = sidebarGroups
+        return groups.projects.flatMap { $0.agents.flatMap { [$0] + groups.chromeHelpers(of: $0) + groups.browsers(of: $0) } }
+            + groups.utilities + groups.looseBrowsers
     }
 
     func selectRelative(_ offset: Int) {
@@ -939,6 +944,36 @@ final class SessionStore: ObservableObject {
         let taken = labelsInUse(excluding: id, formerToo: formerToo).union(launchLabels.occupied(excluding: id))
         return SessionLabelReservations.available(base, taken: taken)
     }
+}
+
+/// What sits where in the sidebar: agents by project with their helpers and browsers under them,
+/// then what belongs to no agent.
+@MainActor
+struct SidebarGroups {
+    let projects: [(name: String, agents: [TerminalSession])]
+    private(set) var utilities: [TerminalSession] = []
+    private(set) var looseBrowsers: [TerminalSession] = []
+    private var helpersByAgent: [UUID: [TerminalSession]] = [:]
+    private var browsersByAgent: [UUID: [TerminalSession]] = [:]
+
+    init(sessions: [TerminalSession], projects: [(name: String, agents: [TerminalSession])]) {
+        self.projects = projects
+        let agents = Set(sessions.filter { $0.kind.isAgent && !$0.isSumi }.map(\.id))
+        for session in sessions {
+            if let agent = session.spec.chromeHelperFor { helpersByAgent[agent, default: []].append(session) }
+            if session.kind == .browser {
+                let owner = session.spec.owner
+                if let owner { browsersByAgent[owner, default: []].append(session) }
+                // Sumi has no row, so its browsers are loose too.
+                if !(owner.map(agents.contains) ?? false) { looseBrowsers.append(session) }
+            } else if !session.kind.isAgent {
+                utilities.append(session)
+            }
+        }
+    }
+
+    func chromeHelpers(of agent: TerminalSession) -> [TerminalSession] { helpersByAgent[agent.id] ?? [] }
+    func browsers(of agent: TerminalSession) -> [TerminalSession] { browsersByAgent[agent.id] ?? [] }
 }
 
 /// Pending sessions use the same address space as sessions already on screen.
