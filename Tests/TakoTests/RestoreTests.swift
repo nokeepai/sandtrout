@@ -82,6 +82,53 @@ final class RestoreTests: XCTestCase {
         XCTAssertEqual(savedLabels().count, 4)
     }
 
+    func testSavesCoalesceIntoOneOfTheNewestState() async throws {
+        // No real shell: one reporting its folder would ask for saves of its own.
+        TerminalSessionFactory.surfaceOverride = { _ in FakeSurface() }
+        defer { TerminalSessionFactory.surfaceOverride = nil }
+        let store = loadedStore()
+        let session = store.create(spec("first"))
+        for name in ["second", "third", "fourth"] { store.rename(session, to: name) }
+        SessionStore.persistQueue.sync {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sessionsFile.path), "nothing is written at each ask")
+        await eventually("the newest state is saved without a quit", within: 3) { savedLabels() == ["fourth"] }
+    }
+
+    func testAsksThatKeepComingDoNotHoldASaveBack() async throws {
+        // No real shell: one reporting its folder would ask for saves of its own.
+        TerminalSessionFactory.surfaceOverride = { _ in FakeSurface() }
+        defer { TerminalSessionFactory.surfaceOverride = nil }
+        let store = loadedStore()
+        store.create(spec("api"))
+        let deadline = Date().addingTimeInterval(3)
+        while savedLabels() != ["api"], Date() < deadline {
+            store.persist()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(savedLabels(), ["api"])
+    }
+
+    func testAQuitWritesTheNewestStateAndNothingOlderFollows() async throws {
+        // No real shell: one reporting its folder would ask for saves of its own.
+        TerminalSessionFactory.surfaceOverride = { _ in FakeSurface() }
+        defer { TerminalSessionFactory.surfaceOverride = nil }
+        let store = loadedStore()
+        let session = store.create(spec("first"))
+        store.rename(session, to: "second")
+        store.flushPersist()
+        XCTAssertEqual(savedLabels(), ["second"])
+        // What waited was dropped with the flush, so it can't write over what comes after.
+        try save([spec("later")])
+        try await Task.sleep(for: .milliseconds(500))
+        SessionStore.persistQueue.sync {}
+        XCTAssertEqual(savedLabels(), ["later"])
+
+        store.rename(session, to: "third")
+        let saved = await store.persistNow()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(savedLabels(), ["third"])
+    }
+
     // MARK: - Bringing sessions back
 
     func testRestoresInOrderWithTheOneOnScreenSelected() async throws {

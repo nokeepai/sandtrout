@@ -836,14 +836,23 @@ final class SessionStore: ObservableObject {
     /// that would replace it with whatever this run has started so far.
     var mayPersist: Bool { persists && restoration.isLoaded && !restoration.savingHeld }
 
+    /// Saves the sessions as they are 0.3 s from now, once for everything that asks until then:
+    /// gathering every session's spec costs the main thread, and one change often asks several
+    /// times. Later asks don't push it back, so a crash loses no more than those 0.3 s.
     func persist() {
-        guard mayPersist else { return }
-        persistWork?.cancel()
-        let specs = savedSpecs, unreadable = restoration.unreadable
-        let url = stateFile
-        let work = DispatchWorkItem { Self.write(specs, unreadable: unreadable, to: url) }
+        guard mayPersist, persistWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.writeSessions() }
+        }
         persistWork = work
-        Self.persistQueue.asyncAfter(deadline: .now() + 0.3, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func writeSessions() {
+        persistWork = nil
+        guard mayPersist else { return }
+        let specs = savedSpecs, unreadable = restoration.unreadable, url = stateFile
+        Self.persistQueue.async { Self.write(specs, unreadable: unreadable, to: url) }
     }
 
     /// Quitting: writes the sessions now instead of after persist's debounce, once any write
