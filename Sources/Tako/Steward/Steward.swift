@@ -53,6 +53,18 @@ struct MachineStatus: Codable, Equatable {
     var diskWarning: String?
 }
 
+/// An agent waiting to start: for memory, or for the cap on agents at work.
+struct QueuedLaunch: Identifiable {
+    let id = UUID()
+    /// Nil until it has a name of its own.
+    let label: String?
+    /// Started by hand, which the cap on agents never held back.
+    let byUser: Bool
+    let work: () -> Void
+
+    var name: String { label.map { "@" + $0 } ?? "A new agent" }
+}
+
 /// Keeps the Mac responsive while agents run, without an LLM: measures each session's process
 /// tree on every inspector tick, backgrounds what nobody is waiting on, admits new agents only
 /// when memory allows, rations heavy jobs, and reports runaways and sleepers to whoever listens.
@@ -104,12 +116,14 @@ final class Steward: ObservableObject {
         set { sleepTracker.after = newValue }
     }
 
-    private weak var store: SessionStore?
-    private var trees: [UUID: Set<pid_t>] = [:]
+    weak var store: SessionStore?
+    private(set) var trees: [UUID: Set<pid_t>] = [:]
     private var meters: [UUID: CPUMeter] = [:]
     /// CPU of what an agent started (builds, servers, tests), leaving out the CLI itself, its
     /// shells and Tako's helpers: an idle Claude still redraws its screen at a few percent.
     private var workMeters: [UUID: CPUMeter] = [:]
+    /// That CPU at the last tick, for the memory guard: an agent whose work still runs isn't idle.
+    var workCPU: [UUID: Double] = [:]
     private var lowered: [UUID: Set<pid_t>] = [:]
     private var escalationTracker = EscalationTracker()
     private var tako = TakoFootprint()
@@ -133,7 +147,22 @@ final class Steward: ObservableObject {
     /// Tells at once when a job's process ends, waiting or running, so the next one starts then
     /// rather than at the next tick.
     private var heavyExits: [pid_t: DispatchSourceProcess] = [:]
-    private var launches: [() -> Void] = []
+    /// Jobs whose wait ran out while memory was critical, to log each once.
+    private var overdueJobs: Set<pid_t> = []
+    @Published private(set) var launches: [QueuedLaunch] = []
+    /// The user said to start theirs anyway: until then, no other one of theirs waits (a race
+    /// starts its agents one after another).
+    private var handStartsUntil = Date.distantPast
+    /// Memory as the guard sees it (Steward+Memory).
+    var gauge = MemoryGauge()
+    var sleeper = PressureSleeper()
+    var hogs = HogWatch()
+    var memoryCheck: DispatchWorkItem?
+    var isCheckingMemory = false
+    /// Asked for while a look was under way: another follows it at once.
+    var memoryCheckIsDue = false
+    var isAskingAboutLaunch = false
+    var takeBackQuestion: (() -> Void)?
     /// Launches let through recently whose memory hasn't shown up in a sample yet.
     private var reservations: [Date] = []
     private var pressureSource: DispatchSourceMemoryPressure?
@@ -143,6 +172,9 @@ final class Steward: ObservableObject {
 
     func start(store: SessionStore) {
         self.store = store
+        // Now, so sessions about to be restored find out how much room there is.
+        noteMemory(.now(), now: Date())
+        checkMemory()
         store.$selectedID.combineLatest(store.$layout).dropFirst()
             .sink { [weak self] _ in DispatchQueue.main.async { self?.rebalance() } }
             .store(in: &observers)
@@ -157,7 +189,7 @@ final class Steward: ObservableObject {
             .sink { [weak self] _ in self?.conditionsChanged() }
             .store(in: &observers)
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
-        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.conditionsChanged() } }
+        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.checkMemory() } }
         source.resume()
         pressureSource = source
     }
@@ -196,6 +228,7 @@ final class Steward: ObservableObject {
             }
             let cpu = meters[session.id, default: CPUMeter()].update(times, at: clock)
             let workCPU = workMeters[session.id, default: CPUMeter()].update(work, at: clock)
+            self.workCPU[session.id] = workCPU
             let band = band(of: session, focused: focused)
             let isLowered = prioritize(session.id, lower: StewardRules.shouldLower(band, thermal: thermal))
             next[session.id] = Sample(footprint: footprint, cpuPercent: cpu, band: band, lowered: isLowered)
@@ -289,6 +322,7 @@ final class Steward: ObservableObject {
     private func forget(_ id: UUID) {
         meters[id] = nil
         workMeters[id] = nil
+        workCPU[id] = nil
         if lowered.removeValue(forKey: id) != nil {
             for pid in trees[id] ?? [] { Priority.restore(pid) }
         }
@@ -304,7 +338,7 @@ final class Steward: ObservableObject {
 
     /// What sleep leaves alone: the selected tile, Sumi and pinned sessions. A tile that
     /// is merely on screen can sleep, since it keeps showing its last screen and wakes on a key.
-    private func heldAwakeIDs(_ store: SessionStore) -> Set<UUID> {
+    func heldAwakeIDs(_ store: SessionStore) -> Set<UUID> {
         var ids = Set<UUID>()
         if let selected = store.selectedID { ids.insert(selected) }
         // A detached window that is on screen is being watched even when it isn't the selection.
@@ -356,7 +390,7 @@ final class Steward: ObservableObject {
         return false
     }
 
-    private func conditionsChanged() {
+    func conditionsChanged() {
         updateHeavyCapacity()
         heavy.reap()
         drainLaunches()
@@ -366,45 +400,83 @@ final class Steward: ObservableObject {
 
     private func updateHeavyCapacity() {
         heavy.setCapacity(StewardRules.heavySlots(performanceCores: HostMemory.performanceCores,
-                                                  pressure: MemoryPressure.current(),
+                                                  pressure: gauge.level,
                                                   thermal: Thermal(ProcessInfo.processInfo.thermalState)))
     }
 
     // MARK: - Admission
 
-    /// Whether one more agent fits: memory pressure is normal, the free headroom covers the
+    /// Whether one more agent fits: memory isn't short, or the free headroom covers the
     /// typical agent's footprint (p75 × 1.2) for it and any launch still warming up, and the
     /// policy's agent cap isn't reached.
     func canLaunchAgent() -> Bool { launchBlocker() == nil }
 
     /// Why a new agent would wait right now, or nil. Sumi doesn't count toward the cap,
     /// and a launch stops being reserved once its session is starting (it's counted there).
-    func launchBlocker() -> String? {
+    /// `capped` is false for a launch by hand, which only memory holds back.
+    func launchBlocker(capped: Bool = true) -> String? {
         reservations.removeAll { Date().timeIntervalSince($0) > 10 }
         // A cloud agent works on its box, not here.
         let sessions = (store?.sessions ?? []).filter { $0.kind.isAgent && !$0.isSumi && !$0.spec.isCloud }
         let footprints = sessions.compactMap { samples[$0.id]?.footprint }
         let active = sessions.filter { $0.state == .working || $0.state == .starting }.count
         let recent = sessions.filter { Date().timeIntervalSince($0.createdAt) < 10 }.count
-        return Admission.blocker(available: HostMemory.availableBytes(), pressure: MemoryPressure.current(),
+        return Admission.blocker(available: HostMemory.availableBytes(), pressure: gauge.level,
                                  estimate: Admission.estimate(footprints), reserved: max(0, reservations.count - recent),
-                                 activeAgents: active, maxActiveAgents: policy.maxActiveAgents)
+                                 activeAgents: active, maxActiveAgents: capped ? policy.maxActiveAgents : nil,
+                                 spare: UInt64(Double(HostMemory.totalBytes) * MemoryGauge.criticalBelow))
     }
 
     /// Runs `work` now when an agent fits, otherwise in order once headroom returns.
-    func enqueueLaunch(_ work: @escaping () -> Void) {
-        launches.append(work)
+    func enqueueLaunch(label: String? = nil, byUser: Bool = false, _ work: @escaping () -> Void) {
+        let launch = QueuedLaunch(label: label.flatMap { $0.isEmpty ? nil : $0 }, byUser: byUser, work: work)
+        launches.append(launch)
         drainLaunches()
+        if launches.contains(where: { $0.id == launch.id }) { noteHeld(launch) }
+    }
+
+    /// Returns when a launch the user made may start: now if it fits, else in its turn or when
+    /// they say so.
+    func waitForRoom(label: String, onHeld: ((String) -> Void)? = nil) async {
+        await withCheckedContinuation { (room: CheckedContinuation<Void, Never>) in
+            var started = false
+            enqueueLaunch(label: label, byUser: true) { started = true; room.resume() }
+            if !started { onHeld?(launchBlocker(capped: false) ?? "others are waiting to start first") }
+        }
     }
 
     var queuedLaunches: Int { launches.count }
 
     /// Starts queued launches that fit now. Cheap, so it runs on every poll, not only on a tick.
     func drainLaunches() {
-        while !launches.isEmpty, canLaunchAgent() {
-            reservations.append(Date())
-            launches.removeFirst()()
-        }
+        // In order, except that what only the cap holds back doesn't hold back the user's own.
+        while let next = launches.first(where: { blocker(for: $0) == nil }) { startLaunch(next.id) }
+        if takeBackQuestion != nil, !launches.contains(where: \.byUser) { dropLaunchQuestion() }
+    }
+
+    private func blocker(for launch: QueuedLaunch) -> String? {
+        launch.byUser && Date() < handStartsUntil ? nil : launchBlocker(capped: !launch.byUser)
+    }
+
+    private func startLaunch(_ id: UUID) {
+        guard let index = launches.firstIndex(where: { $0.id == id }) else { return }
+        reservations.append(Date())
+        launches.remove(at: index).work()
+    }
+
+    /// The user's Start Now on one waiting launch, whoever asked for it.
+    func startNow(_ id: UUID) {
+        guard let launch = launches.first(where: { $0.id == id }) else { return }
+        logStartedByHand(launch)
+        startLaunch(id)
+        drainLaunches()
+    }
+
+    /// The user's yes to starting theirs anyway: all that wait, and what follows in the next moment.
+    func startHeldByHand() {
+        handStartsUntil = Date().addingTimeInterval(30)
+        launches.filter(\.byUser).forEach(logStartedByHand)
+        drainLaunches()
     }
 
     // MARK: - Heavy jobs
@@ -412,7 +484,8 @@ final class Steward: ObservableObject {
     /// `ht heavy`: acquire replies once a slot is free; the slot frees on release or when the
     /// holder process exits. The holder is the kernel's peer pid when the server knows it, so a
     /// caller can't lease or release slots for other processes; `request.pid` is the fallback.
-    /// `place` answers with where the caller stands in the queue.
+    /// `place` answers with where the caller stands in the queue, `overdue` whether a job that has
+    /// waited its longest goes on waiting ("hold") or runs without a slot ("go").
     func handleHeavy(_ request: ControlRequest, caller: CallerIdentity = .unknown, peer: pid_t? = nil, reply: @escaping ControlServer.Reply) {
         let pid: pid_t
         if let peer, peer > 0 {
@@ -427,21 +500,38 @@ final class Steward: ObservableObject {
             guard HeavyQueue.isAlive(pid) else { reply(.failure("no such process")); return }
             heavy.reap()
             let label = heavyLabel(caller), asked = Date()
+            // An overdue job asks again and keeps its place: its wait is logged from the first time.
+            let isNew = heavy.jobs[pid] == nil
             // Other agents read this, so only a short single line of what the caller sent.
             let command = request.command?.split(whereSeparator: \.isNewline).first.map { String($0.prefix(60)) }
             heavy.acquire(pid, ancestors: HeavyQueue.ancestors(of: pid), job: .init(label: label, command: command)) {
-                Self.logHeavyWait(label, since: asked, "waited %@ for a heavy-job slot")
+                if isNew { Self.logHeavyWait(label, since: asked, "waited %@ for a heavy-job slot") }
                 reply(.success(text: "granted"))
             }
             if heavy.jobs[pid] != nil { releaseHeavy(whenExited: pid) }
         case "place":
-            reply(.success(text: heavy.place(of: pid)))
+            let why = gauge.level == .normal ? "" : gauge.level == .critical
+                ? "; memory is critically short, so jobs run one at a time and none is let through early" : "; memory is short, so jobs run one at a time"
+            reply(.success(text: heavy.place(of: pid).map { $0 + why }))
+        case "overdue":
+            reply(.success(text: holdsOverdueJob(pid) ? "hold" : "go"))
         case "release":
             heavy.release(pid)
             reply(.success())
         default:
-            reply(.failure("heavy takes acquire, place or release"))
+            reply(.failure("heavy takes acquire, place, overdue or release"))
         }
+    }
+
+    /// One more build on top of the others is what critically short memory can't take.
+    private func holdsOverdueJob(_ pid: pid_t) -> Bool {
+        guard gauge.level == .critical else { return false }
+        if overdueJobs.insert(pid).inserted {
+            let job = heavy.jobs[pid]
+            EventLog.record("memory", session: job?.label, "a heavy job past its longest wait still waits: memory is critically short",
+                            fields: ["action": "hold-job", "level": gauge.level.rawValue, "command": job?.command ?? ""])
+        }
+        return true
     }
 
     private func heavyLabel(_ caller: CallerIdentity) -> String? {
@@ -456,6 +546,7 @@ final class Steward: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.heavyExits.removeValue(forKey: pid)?.cancel()
+                self.overdueJobs.remove(pid)
                 if self.heavy.place(of: pid) != nil, let job = self.heavy.jobs[pid] {
                     Self.logHeavyWait(job.label, since: job.since, "gave up after waiting %@ for a heavy-job slot; its command never started")
                 }
@@ -499,7 +590,8 @@ final class Steward: ObservableObject {
                                          escalation: escalations.first { $0.sessionID == key })
         }
         let browser = ProcessUsage.browserProcesses()
-        var status = MachineStatus(pressure: MemoryPressure.current(), thermal: Thermal(ProcessInfo.processInfo.thermalState),
+        // Short of headroom counts too: it is why launches wait.
+        var status = MachineStatus(pressure: max(MemoryPressure.current(), gauge.level), thermal: Thermal(ProcessInfo.processInfo.thermalState),
                              lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                              freeBytes: HostMemory.availableBytes(), totalBytes: HostMemory.totalBytes,
                              admissionOK: canLaunchAgent(), queuedLaunches: launches.count,

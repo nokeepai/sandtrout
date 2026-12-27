@@ -52,4 +52,45 @@ final class HeavyWaitTests: XCTestCase {
         XCTAssertEqual(job.terminationStatus, 128 + SIGTERM)
         XCTAssertFalse(FileManager.default.fileExists(atPath: ran))
     }
+
+    /// Its longest wait over, a job runs anyway, but not while Tako says memory is critically short.
+    func testAnOverdueJobWaitsOnWhileMemoryIsCritical() throws {
+        let ht = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("bin/ht").path)
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: ht))
+        let id = UUID().uuidString.prefix(8)
+        let socket = "/tmp/tako-heavy-\(id).sock", ran = NSTemporaryDirectory() + "heavy-ran-\(id)"
+        defer { try? FileManager.default.removeItem(atPath: ran) }
+        var acquires = 0, ranWhileHeld = false
+        var overdue: [String] = []
+        var held: [ControlServer.Reply] = []
+        let server = ControlServer(path: socket, identify: { _ in .unknown }) { request, _, _, reply in
+            switch request.text {
+            case "acquire":
+                acquires += 1
+                held.append(reply)
+            case "overdue":
+                ranWhileHeld = ranWhileHeld || FileManager.default.fileExists(atPath: ran)
+                overdue.append(overdue.count < 2 ? "hold" : "go")
+                reply(.success(text: overdue.last))
+            default:
+                reply(.success(text: "you're next"))
+            }
+        }
+        try server.start()
+        defer { server.stop(); held.forEach { $0(.success()) } }
+
+        let job = Process()
+        job.executableURL = URL(fileURLWithPath: ht)
+        job.arguments = ["heavy", "--", "/usr/bin/touch", ran]
+        job.environment = ProcessInfo.processInfo.environment.merging(["HT_SOCKET": socket, "HT_HEAVY_WAIT": "1"]) { _, new in new }
+        job.standardError = Pipe()
+        let ended = expectation(description: "ran in the end")
+        job.terminationHandler = { _ in ended.fulfill() }
+        try job.run()
+        wait(for: [ended], timeout: 30)
+        XCTAssertEqual(overdue, ["hold", "hold", "go"])
+        XCTAssertEqual(acquires, 3, "it asks again each time, which keeps its place")
+        XCTAssertFalse(ranWhileHeld)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ran))
+    }
 }

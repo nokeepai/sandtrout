@@ -11,7 +11,7 @@ struct Delegator: Codable, Equatable {
     /// helper's helper. Nil in specs saved before it was counted, which is 1.
     var depth: Int?
 
-    /// A cloud agent this deep starts no helpers of its own.
+    /// An agent this deep starts no helpers of its own.
     static let deepest = 2
     static func depth(of spec: LaunchSpec) -> Int { spec.delegatedBy.map { $0.depth ?? 1 } ?? 0 }
 }
@@ -32,6 +32,8 @@ struct DelegatedReport {
     var ownEndings = 0
     /// The turn whose result closed the task.
     var finalTurn: Int?
+    /// While the result waits at the parent's prompt, keep this helper awake.
+    var awaitingDelivery: String?
     static let ownEndingsAllowed = 3
 
     mutating func messagedParent(_ id: String) { ownMessage = id }
@@ -60,10 +62,12 @@ struct WorkFacts: Equatable {
 
     static let listed = 30
 
-    static func read(at path: String, base: String?) -> WorkFacts {
+    /// `since`: a reading of the folder from after that moment will do, if nothing changed since.
+    static func read(_ target: WorkspaceStats.Target, since: TimeInterval? = nil) -> WorkFacts {
+        let path = target.path
         guard FileManager.default.fileExists(atPath: path) else { return WorkFacts() }
         guard let branch = Review.currentBranch(at: path) else { return WorkFacts(folder: path) }
-        return WorkFacts(branch: branch, folder: path, files: Review.fileDiffs(at: path, base: base).map(\.path))
+        return WorkFacts(branch: branch, folder: path, files: WorkspaceStats.shared.changedPaths(target, since: since))
     }
 
     var line: String {
@@ -103,15 +107,17 @@ extension SessionStore {
 
     /// The child's turn ended, or its last subagent did: reports it once it stays at rest.
     func delegatedTurnSettled(_ child: TerminalSession) {
+        if child.spec.delegatedBy?.reported == true { scheduleHelperSleep(child) }
         guard let result = child.turnLog.last, isWorthReporting(result.status, of: child), child.runningSubagents.isEmpty else { return }
         if case .exited = child.state { return }
         let interrupted = result.status == .interrupted
         // Not while interrupted: that long a hold would keep the parent's wait open for nothing. One
         // being moved to another account comes back idle, which isn't an answer to that wait.
         child.delegatedReport.isDue = !interrupted || child.stateSource == "move"
+        let settledAt = WorkspaceStats.shared.now
         DispatchQueue.main.asyncAfter(deadline: .now() + (interrupted ? Self.interruptedDelay : Self.resultSettleDelay)) { [weak self, weak child] in
             guard let self, let child else { return }
-            self.delegatedResultDue(child, turn: result.number)
+            self.delegatedResultDue(child, turn: result.number, settledAt: settledAt)
         }
     }
 
@@ -123,6 +129,7 @@ extension SessionStore {
         if let final = child.delegatedReport.finalTurn, final == child.turnLog.last?.number {
             child.spec.delegatedBy?.reported = nil
             child.delegatedReport.finalTurn = nil
+            child.delegatedReport.awaitingDelivery = nil
             child.delegatedReport.lastSetback = nil
             persist()
         }
@@ -142,18 +149,18 @@ extension SessionStore {
         return true
     }
 
-    func delegatedResultDue(_ child: TerminalSession, turn: Int) {
+    func delegatedResultDue(_ child: TerminalSession, turn: Int, settledAt: TimeInterval) {
         guard restsOn(turn, child), let result = child.turnLog.last, isWorthReporting(result.status, of: child) else {
             return delegatedReportOff(child)
         }
-        let path = child.spec.workPath, base = child.spec.baseBranch, isCloud = child.spec.isCloud, spec = child.spec
+        let target = WorkspaceStats.Target(child.spec), isCloud = child.spec.isCloud, spec = child.spec
         Task { @MainActor [weak self, weak child] in
             // A cloud agent's files are on its box, not at this path here.
             let facts: WorkFacts
             if isCloud {
                 facts = await CloudSessions.active?.workFacts(for: spec) ?? WorkFacts(branch: spec.worktreeBranch, isOnBox: true)
             } else {
-                facts = await Task.detached(priority: .userInitiated) { WorkFacts.read(at: path, base: base) }.value
+                facts = await Task.detached(priority: .userInitiated) { WorkFacts.read(target, since: settledAt) }.value
             }
             guard let self, let child else { return }
             // The latest word on the turn: a limit can come to light while Git ran.
@@ -207,7 +214,9 @@ extension SessionStore {
         }
         let framed = agentMessagePrefix + "\(child.label) (\(child.kind.displayName), via Tako): " + singleLine(sanitizeMessage(text))
         if mayComeBack(parent.session) {
-            return holdMessage(AgentMessage(text: framed, from: MessageSender(child)), for: parent.session, label: parent.label)
+            let message = AgentMessage(text: framed, from: MessageSender(child))
+            if child.spec.isSubagent, child.spec.delegatedBy?.reported == true { child.delegatedReport.awaitingDelivery = message.id }
+            return holdMessage(message, for: parent.session, label: parent.label)
         }
         guard let session = sessions.first(where: { $0.id == parent.session }), session.id != child.id else {
             EventLog.record("message", session: child.label, "result not sent: @\(parent.label), which asked for it, has closed",
@@ -217,8 +226,17 @@ extension SessionStore {
         // A wait the parent holds on the child is the message. If its turn is over nobody reads
         // the wait's answer, so the message goes too.
         let answered = answerDelegatorWaits(on: child, by: session, text)
-        if answered, session.turnLog.running { return }
+        if answered, session.turnLog.running { return scheduleHelperSleep(child) }
         let delivery = session.post(framed, from: MessageSender(child))
+        if child.spec.isSubagent, child.spec.delegatedBy?.reported == true {
+            // One that was refused has no later outcome to wait for.
+            if !delivery.accepted || (delivery.outcome == .delivered && !session.submitInFlight) {
+                child.delegatedReport.awaitingDelivery = nil
+                scheduleHelperSleep(child)
+            } else {
+                child.delegatedReport.awaitingDelivery = delivery.id
+            }
+        }
         if !delivery.accepted { child.record(.note, "Its result didn't reach @\(session.label): \(delivery.reply)") }
     }
 

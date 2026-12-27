@@ -193,6 +193,11 @@ final class TerminalAreaView: NSView {
         for id in visibleOrder { tiles[id]?.refreshAttention() }
     }
 
+    /// The same for one session, if it is on the canvas; a hidden tile catches up when it shows.
+    func refreshAttention(for id: UUID) {
+        if visibleOrder.contains(id) { tiles[id]?.refreshAttention() }
+    }
+
     /// Even out the current layout's tiles (View ▸ Even Out Tiles).
     func evenOutTiles() {
         guard var tree = trees[mode] else { return }

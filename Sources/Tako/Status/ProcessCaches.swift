@@ -30,6 +30,18 @@ struct PortScan {
     mutating func forget(except alive: Set<ProcessKey>) { found = found.filter { alive.contains($0.key) } }
 }
 
+/// The processes launchd adopted, by the terminal they still hold. Built once for each look at the
+/// process table: every session asks, and each used to go through the whole table.
+struct OrphanIndex {
+    private let byTTY: [dev_t: [ProcessInspector.ProcessEntry]]
+
+    init(_ processes: [ProcessInspector.ProcessEntry]) {
+        byTTY = Dictionary(grouping: processes.lazy.filter { $0.ppid == 1 && $0.tty != -1 }, by: \.tty)
+    }
+
+    func holding(_ ttys: Set<dev_t>) -> [ProcessInspector.ProcessEntry] { ttys.flatMap { byTTY[$0] ?? [] } }
+}
+
 /// When to rewrite the list of running processes that the next launch cleans up from after a
 /// crash. Agents start short-lived commands all day, and each used to rewrite the file twice.
 ///

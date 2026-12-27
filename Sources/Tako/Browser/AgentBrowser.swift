@@ -103,10 +103,13 @@ final class AgentBrowser {
         ]
     }
 
-    /// The component updater's download cache, left from before updates were turned off.
-    /// Only that cache: cookies, logins and site storage live elsewhere in the profile.
+    /// What the component updater left from before updates were turned off: its download cache, and
+    /// the voices and address-bar suggestions it installed (~33 MB), which Chromium only loads
+    /// through the updater. Cookies, logins and site storage live elsewhere in the profile.
     static func pruneComponentDownloads(in profile: URL) {
-        try? FileManager.default.removeItem(at: profile.appendingPathComponent("component_crx_cache"))
+        for name in ["component_crx_cache", "WasmTtsEngine", "OnDeviceHeadSuggestModel"] {
+            try? FileManager.default.removeItem(at: profile.appendingPathComponent(name))
+        }
     }
 
     /// How long after an agent's last browser call Chromium still runs at full speed.

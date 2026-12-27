@@ -1,8 +1,10 @@
 import Darwin
 import Foundation
 
-/// How long `ht heavy` waits for a slot before running anyway.
-private let heavyMaxWaitSeconds = 15 * 60
+/// How long `ht heavy` waits for a slot before running anyway. Tests shorten it.
+private let heavyMaxWaitSeconds = ProcessInfo.processInfo.environment["HT_HEAVY_WAIT"].flatMap(Int.init).map { max(1, $0) } ?? 15 * 60
+/// After that, while Tako holds jobs back for memory, how often to ask whether it still does.
+private let heavyRecheckSeconds = min(60, heavyMaxWaitSeconds)
 /// How often a waiting job says where it stands.
 private let heavyNoticeSeconds = 20
 
@@ -22,21 +24,7 @@ func runHeavy(_ args: [String]) -> Never {
     req.command = HeavyJob.name(command)
     let wait = HeavyWait()
     wait.begin()
-    // Bounded: a queue that never moves (a stuck holder, a Tako that stopped answering) mustn't
-    // hold the job forever, so after the wait it runs anyway.
-    let response: ControlResponse?
-    let asked = Date()
-    do {
-        response = try sendControlRequest(req, timeout: heavyMaxWaitSeconds)
-    } catch SocketClientError.emptyResponse {
-        // Also what Tako quitting mid-wait looks like; only a full wait is a timeout.
-        let waited = Date().timeIntervalSince(asked) >= Double(heavyMaxWaitSeconds - 1)
-        let why = waited ? "no heavy-job slot after \(heavyMaxWaitSeconds / 60) min" : "Tako stopped answering"
-        FileHandle.standardError.write(Data("ht: \(why); running anyway\n".utf8))
-        response = nil
-    } catch {
-        response = nil
-    }
+    let response = waitForSlot(req)
     wait.end()
     if let response, !response.ok {
         FileHandle.standardError.write(Data("ht: \(response.error ?? "no slot"); running anyway\n".utf8))
@@ -44,6 +32,38 @@ func runHeavy(_ args: [String]) -> Never {
     let argv = command.map { strdup($0) } + [nil]
     execvp(command[0], argv)
     fail("ht: \(command[0]): \(String(cString: strerror(errno)))", code: 127)
+}
+
+/// Tako's answer once a slot is free, or nil when the job runs without one. Bounded: a queue that
+/// never moves (a stuck holder, a Tako that stopped answering) mustn't hold the job forever, so
+/// after the wait it runs anyway, unless Tako says memory is critically short. Then it asks again,
+/// which keeps its place.
+private func waitForSlot(_ request: ControlRequest) -> ControlResponse? {
+    var limit = heavyMaxWaitSeconds
+    while true {
+        let asked = Date()
+        do {
+            return try sendControlRequest(request, timeout: limit)
+        } catch SocketClientError.emptyResponse where Date().timeIntervalSince(asked) < Double(limit) - 0.5 {
+            // What Tako quitting mid-wait looks like; only a full wait is a timeout.
+            FileHandle.standardError.write(Data("ht: Tako stopped answering; running anyway\n".utf8))
+            return nil
+        } catch SocketClientError.emptyResponse, SocketClientError.timedOut {
+            guard !isHeldForMemory() else { limit = heavyRecheckSeconds; continue }
+            FileHandle.standardError.write(Data("ht: no heavy-job slot after a full wait; running anyway\n".utf8))
+            return nil
+        } catch {
+            return nil
+        }
+    }
+}
+
+/// No answer, or an older Tako that doesn't know the question, is a no.
+private func isHeldForMemory() -> Bool {
+    var ask = ControlRequest(cmd: .heavy)
+    ask.text = "overdue"
+    ask.pid = getpid()
+    return (try? sendControlRequest(ask, timeout: 5))?.text == "hold"
 }
 
 /// What a queued job says while it waits, and when it is stopped before it began.

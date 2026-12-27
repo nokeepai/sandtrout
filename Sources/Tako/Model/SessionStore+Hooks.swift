@@ -60,6 +60,7 @@ extension SessionStore {
         // So is a test run's output, which can be long. Empty: it was no test run. Always set, so
         // nothing a payload carries under this name is taken for it.
         json[testSummaryKey] = testSummary(json) ?? ""
+        dropReadToolOutput(&json)
         return json
     }
 
@@ -88,6 +89,19 @@ extension SessionStore {
               json["tool_name"] as? String != "Bash", json["tool_response"] != nil else { return false }
         json["tool_response"] = nil
         return true
+    }
+
+    /// Bash's output, once a test run in it was read: it can be megabytes, and would wait for main
+    /// with the event. What is left says whether the command went to the background.
+    nonisolated static func dropReadToolOutput(_ json: inout [String: Any]) {
+        guard ["PostToolUse", "PostToolUseFailure"].contains(json["hook_event_name"] as? String ?? "") else { return }
+        if let task = (json["tool_response"] as? [String: Any])?["backgroundTaskId"] {
+            json["tool_response"] = ["backgroundTaskId": task]
+        } else {
+            json["tool_response"] = nil
+        }
+        // A failed command's output comes here. Only a failed turn's error is read later.
+        json["error"] = nil
     }
 
     func applyHook(source: String, session: TerminalSession, json: [String: Any], sentAt: UInt64?) {
@@ -210,9 +224,11 @@ extension SessionStore {
                 let input = json["tool_input"] as? [String: Any] ?? [:]
                 let call = PendingToolCall(tool: tool, input: input, cwd: cwd, workspace: session.spec.workPath)
                 let text = call.summary
-                session.activity = text
+                // Setting either redraws the row, and calls in a row often read the same.
+                if session.activity != text { session.activity = text }
                 if !parallelTool {
-                    session.pendingRequest = text
+                    // While it waits, always: the new call behind the same words is what the card shows.
+                    if session.pendingRequest != text || session.state.needsAttention { session.pendingRequest = text }
                     session.pendingCall = call
                     question = tool == "AskUserQuestion" ? PendingQuestion.parse(toolInput: input) : nil
                     if session.pendingQuestion != question { session.pendingQuestion = question }
@@ -287,7 +303,7 @@ extension SessionStore {
                 markFinished(session)
                 delegatedTurnSettled(session)
                 agentToolsStateChanged(session)
-                onStatusChange?()
+                if !session.spec.isSubagent { onStatusChange?() }
             }
             return
         case "Notification":
@@ -338,9 +354,11 @@ extension SessionStore {
         let target = WorkspaceStats.Target(session.spec)
         let turn = OwnChanges.Turn(ownFolder: session.spec.isWorktree, edited: session.editedThisTurn,
                                    fromMessage: session.turnIsMessage, checkpointed: AppSettings.checkpointsEnabled)
+        // Sumi's reading of this same finish, taken while the checkpoint is made, will do.
+        let asked = WorkspaceStats.shared.now
         // Behind the turn's closing checkpoint, which shares this queue.
         checkpointQueue(for: session).async {
-            let stat = WorkspaceStats.shared.reading(target, fresh: true).diff
+            let stat = WorkspaceStats.shared.reading(target, since: asked).diff
             let changed = turnEnded && OwnChanges.happened(in: turn, at: path, session: id)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

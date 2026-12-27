@@ -22,8 +22,24 @@ enum AgentIntegration {
     export PATH
     """#
 
+    /// The files are written on this queue only, one run at a time.
+    private static let installQueue = DispatchQueue(label: "dev.tako.agent-integration", qos: .userInitiated)
+
     /// Idempotent; run at every launch because the app bundle (and its `ht`) can move.
-    static func install() {
+    static func install() { installQueue.sync { writeAll() } }
+
+    /// `install` without holding up the window. Agents wait for it (`waitUntilInstalled`).
+    static func installInBackground(completion: @escaping @MainActor () -> Void) {
+        installQueue.async {
+            writeAll()
+            DispatchQueue.main.async { MainActor.assumeIsolated { completion() } }
+        }
+    }
+
+    /// Returns once every install asked for so far is on disk. Blocks; never call it on main.
+    static func waitUntilInstalled() { installQueue.sync {} }
+
+    private static func writeAll() {
         let fm = FileManager.default
         try? fm.createDirectory(at: binDirectory, withIntermediateDirectories: true)
         linkBundledCLI()
@@ -33,12 +49,17 @@ enum AgentIntegration {
     private static func linkBundledCLI() {
         guard let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin/ht").path,
               FileManager.default.fileExists(atPath: bundled) else { return }
-        try? FileManager.default.removeItem(atPath: htPath)
-        try? FileManager.default.createSymbolicLink(atPath: htPath, withDestinationPath: bundled)
+        link(htPath, to: bundled)
         // `tako` runs the same CLI, for users who reach for the product's name.
-        let tako = binDirectory.appendingPathComponent("tako").path
-        try? FileManager.default.removeItem(atPath: tako)
-        try? FileManager.default.createSymbolicLink(atPath: tako, withDestinationPath: "ht")
+        link(binDirectory.appendingPathComponent("tako").path, to: "ht")
+    }
+
+    /// Left alone when it already leads there, so an `ht` run at that moment always finds it.
+    static func link(_ path: String, to destination: String) {
+        let files = FileManager.default
+        if (try? files.destinationOfSymbolicLink(atPath: path)) == destination { return }
+        try? files.removeItem(atPath: path)
+        try? files.createSymbolicLink(atPath: path, withDestinationPath: destination)
     }
 
     // MARK: - Launch
@@ -121,7 +142,9 @@ enum AgentIntegration {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Most launches change nothing, and then nothing is written.
     static func write(_ content: String, to url: URL) {
+        if let current = try? Data(contentsOf: url), current == Data(content.utf8) { return }
         try? content.write(to: url, atomically: true, encoding: .utf8)
     }
 

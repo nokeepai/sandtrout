@@ -108,6 +108,11 @@ final class BoxRoutesTests: XCTestCase {
         XCTAssertNil(routes.known(box("2001:db8::2", "203.0.113.9")), "another box is looked at by itself")
         routes.forgetAll()
         XCTAssertNil(routes.known(endpoint))
+        // Nobody would hear of another network from here on.
+        _ = await routes.find(endpoint)
+        XCTAssertNotNil(routes.known(endpoint))
+        routes.stopWatchingNetwork()
+        XCTAssertNil(routes.known(endpoint))
     }
 
     func testWhatWasFoundOnTheOldNetworkIsNotKept() async throws {

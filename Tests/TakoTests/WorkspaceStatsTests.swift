@@ -140,6 +140,62 @@ final class WorkspaceStatsTests: XCTestCase {
         XCTAssertEqual(stats.reading(target, fresh: true).diff?.files, 1)
     }
 
+    func testEveryoneAskingAboutAFinishedTurnSharesOneReading() {
+        let tree = fixture.worktree("agent"), target = target(tree), stats = stats(StillWatcher())
+        fixture.write(tree, "new.txt", "x\n")
+        now = 10
+        let first = stats.reading(target, fresh: true)
+        calls = []
+        now = 12
+        XCTAssertEqual(stats.reading(target, since: 9), first)
+        XCTAssertEqual(stats.changedPaths(target, since: 9), ["new.txt"])
+        XCTAssertEqual(calls, [])
+        _ = stats.reading(target, since: 11)
+        XCTAssertEqual(calls, ["status"], "read before the turn it is asked about ended")
+        calls = []
+        // The watcher here is blind, but the file itself tells.
+        fixture.write(tree, "new.txt", "x\ny\n")
+        XCTAssertEqual(stats.reading(target, since: 11).diff?.added, 2)
+        fixture.commit(tree, "mine.txt")
+        XCTAssertEqual(stats.changedPaths(target, since: 11), ["mine.txt", "new.txt"])
+    }
+
+    func testChangedPathsAreTheFilesOfTheWholeDiff() throws {
+        let tree = fixture.worktree("agent"), target = target(tree), stats = stats()
+        fixture.commit(tree, "moved.txt")
+        fixture.git(tree, "mv", "a.txt", "z.txt")
+        fixture.write(tree, "moved.txt", "edited\n")
+        fixture.write(tree, "deep/é.txt", "x\n")
+        XCTAssertEqual(stats.changedPaths(target), ["a.txt", "moved.txt", "z.txt", "deep/é.txt"])
+        XCTAssertEqual(stats.changedPaths(target), Review.fileDiffs(at: tree, base: "main").map(\.path))
+        fixture.write(tree, "moved.txt\nx", "x\n")
+        fixture.git(tree, "add", "-A")
+        XCTAssertEqual(stats.changedPaths(target)?.contains("moved.txt\nx"), true, "a name is never quoted")
+        fixture.write(tree, " first.txt", "x\n")
+        fixture.git(tree, "add", "-A")
+        XCTAssertEqual(stats.changedPaths(target)?.first, " first.txt", "a name keeps its spaces")
+        XCTAssertNil(stats.changedPaths(self.target(tree + "-gone")))
+    }
+
+    func testNewFilesAreCountedAgainOnlyOnceTouched() throws {
+        var counts = NewFileLines(), read = 0
+        fixture.write(root, "new.txt", "one\n")
+        try FileManager.default.createSymbolicLink(atPath: root + "/link", withDestinationPath: "new.txt")
+        func total(_ files: [String], after: TimeInterval) -> Int {
+            read = 0
+            return counts.total(files, at: root, now: Date() + after) { read += 1; return Review.lineCount($0) }
+        }
+        XCTAssertEqual(total(["new.txt"], after: 0), 1)
+        XCTAssertEqual(total(["new.txt"], after: 60), 1)
+        XCTAssertEqual(read, 1, "written a moment before it was counted")
+        XCTAssertEqual(total(["new.txt"], after: 60), 1)
+        XCTAssertEqual(read, 0)
+        fixture.write(root, "new.txt", "one\ntwo\n")
+        XCTAssertEqual(total(["new.txt", "link"], after: 60), 4)
+        XCTAssertEqual(total(["new.txt", "link"], after: 60), 4)
+        XCTAssertEqual(read, 1, "a link is followed every time")
+    }
+
     func testAnUnwatchableFolderIsReadEveryTime() {
         let tree = fixture.worktree("agent"), target = target(tree), stats = stats(BrokenWatcher())
         _ = stats.reading(target)

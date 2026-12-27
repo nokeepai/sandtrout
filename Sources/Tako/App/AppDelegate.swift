@@ -41,8 +41,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         sweepLastRun()
         TerminalSessionFactory.store = store
         startHookServer()
-        AgentIntegration.install()
-        Task { await ChannelsMigration.runIfNeeded() }
+        // After the hook listener, whose port goes into the files.
+        AgentIntegration.installInBackground { [weak self] in
+            self?.integrationInstalled = true
+            self?.restoreWhenReady()
+            Task { await ChannelsMigration.runIfNeeded() }
+        }
         NSApp.mainMenu = MainMenu.build(target: self)
 
         let controller = MainWindowController(store: store)
@@ -50,11 +54,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         controller.showWindow(nil)
         LaunchTiming.watchWindow(controller.window)
         whenDrawn(controller.window) { [weak self] in
-            self?.windowDrawn = true
-            self?.restoreWhenReady()
+            guard let self else { return }
+            self.windowDrawn = true
+            self.restoreWhenReady()
+            // Not in the window's first picture, so they don't hold it up.
+            self.statusBar = StatusBarController(store: self.store)
+            self.windowController?.buildInspector()
         }
 
-        statusBar = StatusBarController(store: store)
         startControlServer()
         Steward.shared.start(store: store)
         Steward.shared.onEscalation = { [weak store] in store?.reportToSumi($0) }
@@ -98,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private var windowDrawn = false
+    /// The wrappers, hooks and MCP config agents start with are on disk.
+    private var integrationInstalled = false
     /// What the last run started and the sweep couldn't stop; nil until the sweep is done.
     private var oldCopies: OldCopies?
     private var restoring = false
@@ -123,11 +132,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Restores once the window is on screen and the sweep has stopped what the last run left, so
-    /// a resumed agent or server never overlaps its old copy (same conversation, same worktree
-    /// lock, same port). Then collects what closed sessions left behind.
+    /// Restores once the window is on screen, what agents start with is installed and the sweep has
+    /// stopped what the last run left, so a resumed agent or server never overlaps its old copy (same
+    /// conversation, same worktree lock, same port). Then collects what closed sessions left behind.
     private func restoreWhenReady() {
-        guard windowDrawn, let oldCopies, !restoring else { return }
+        guard windowDrawn, integrationInstalled, let oldCopies, !restoring else { return }
         restoring = true
         let store = self.store
         Task { @MainActor in
@@ -135,7 +144,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             store.rearmContinues()
             // Once restoring has settled: it runs the CLI once per account.
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { store.watchSignIns() }
-            LaunchTiming.watchRestore(store.sessions)
+            // One restored asleep may have no terminal yet, and none to wait for.
+            LaunchTiming.watchRestore(store.sessions.filter(\.hasTerminal))
             // Git over every repository: not while the agents are coming up.
             try? await Task.sleep(for: .seconds(10))
             store.collectLeftoverWork()
@@ -325,9 +335,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         for session in store.sessions {
             correctStaleWorking(session)
             // Before the queue, so a message is never typed into the trust prompt.
-            session.checkTrustPrompt()
+            let look = ScreenLook(session.surface)
+            session.checkTrustPrompt(look: look)
             session.retryPendingMessages()
-            if session.kind.isAgent { trackAgentProcess(session, snapshots[session.id.uuidString]) }
+            if session.kind.isAgent { trackAgentProcess(session, snapshots[session.id.uuidString], look: look) }
             guard let snapshot = snapshots[session.id.uuidString] else { continue }
             // A cloud agent's ports are its box's (CloudPorts); its processes here have none.
             if session.spec.cloud != true, session.ports != snapshot.ports { session.ports = snapshot.ports }
@@ -350,6 +361,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             if !session.kind.isAgent, session.state == .starting { session.apply(.processStarted, source: "process") }
         }
+        if lastRegistryStatus.count > store.sessions.count {
+            let open = Set(store.sessions.map(\.id))
+            lastRegistryStatus = lastRegistryStatus.filter { open.contains($0.key) }
+        }
         inspectorPace?.refresh()
     }
 
@@ -365,9 +380,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func refreshDiffStats() {
         // In this order: a turn that can't be taken now stays due.
         guard !diffStatsInFlight, let turn = diffPace.next(at: ProcessInfo.processInfo.systemUptime) else { return }
-        let all = turn == .everyAgent
+        let onScreen = Set(store.visibleIDs)
         let agents = store.sessions.filter { session in
-            session.kind.isAgent && !session.spec.isCloud && (all || session.state == .working || session.id == store.selectedID)
+            guard session.kind.isAgent, !session.spec.isCloud else { return false }
+            if turn == .everyAgent || session.id == store.selectedID || session === store.inspectedHelper { return true }
+            return session.state == .working && (turn == .activeAgents || onScreen.contains(session.id))
         }
         guard !agents.isEmpty else { return }
         diffStatsInFlight = true
@@ -418,7 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// Agents run inside a shell, so "the agent quit" shows up as its process disappearing while
     /// the shell stays. Hooks report this for Claude; this covers Codex and crashes.
-    private func trackAgentProcess(_ session: TerminalSession, _ snapshot: ProcessSnapshot?) {
+    private func trackAgentProcess(_ session: TerminalSession, _ snapshot: ProcessSnapshot?, look: ScreenLook? = nil) {
         guard let adapter = session.kind.adapter else { return }
         // Cloud seam: the CLI runs on the box; its tmux session there (polled) stands in for it.
         let cloud = CloudSessions.active?.isCloud(session.id) == true
@@ -444,7 +461,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             // or already at work on the task it was started with.
             // Its app-server runs before the TUI draws, so a live process alone isn't ready: wait
             // for the prompt, with no menu (trust, update, sign-in) over it.
-            if !adapter.reportsStart || cloud, session.state == .starting, session.showsAgentPrompt {
+            if !adapter.reportsStart || cloud, session.state == .starting,
+               session.showsAgentPrompt(on: look ?? ScreenLook(session.surface)) {
                 session.apply(.processStarted, source: "process", force: session.stateOnceUp)
             }
         } else if session.agentProcessSeen || Date().timeIntervalSince(session.createdAt) > 20 {

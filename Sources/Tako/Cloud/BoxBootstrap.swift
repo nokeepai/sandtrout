@@ -15,7 +15,8 @@ import Foundation
 ///   that has none, by a job of its own that nobody waits for. Without either ssh still works, so
 ///   they are noted, not fatal;
 /// - once per project: the clone at ~/work/<repo>, made beside it and moved into place whole;
-///   later starts fetch, unless another did within the minute. Without an answer from GitHub an
+///   later starts fetch the branch they begin from, unless another did within the minute, and all
+///   the rest once the agent runs (`catchUp`). Without an answer from GitHub an
 ///   agent starts from what the box has and is told how old that is, but never from other code
 ///   than the commit it was asked for or the one its carried work builds on;
 /// - once per agent: its git worktree, what travels from the Mac (BoxCarry) and its tmux
@@ -187,10 +188,6 @@ enum BoxBootstrap {
           fi
           step "Cloning the project"
           new="$repo.tako-clone"
-          if [ -n "${GH_TOKEN:-}" ]; then
-            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\\n')
-            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
-          fi
           # A box that has just started can fail its first connections.
           tries=0
           for wait in 1 2 5 0; do
@@ -204,7 +201,6 @@ enum BoxBootstrap {
             sleep $wait
           done
           echo "clone-tries: $tries"
-          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           if [ ! -d "$new/.git" ]; then
             wait "$firewall"
             [ -n "${GH_TOKEN:-}" ] && fail "git clone $TAKO_REPO_URL failed with this Mac's GitHub sign-in: $said"
@@ -216,7 +212,7 @@ enum BoxBootstrap {
           have_latest
           echo cloned
           \(took(.clone))
-        elif [ "$(age "$fetched")" -ge \(fetchedSeconds) ] || { [ ! -d "$repo/${TAKO_WT_PATH:-}" ] && ! carries_work && ! find_base; }; then
+        elif ! is_fresh || { [ ! -d "$repo/${TAKO_WT_PATH:-}" ] && ! carries_work && ! find_base; }; then
           get_latest
           \(took(.fetch))
         fi
@@ -286,6 +282,7 @@ enum BoxBootstrap {
         echo created
         \(took(.launch))
         rm -f "$shm/tako-step-$s"
+        \(catchUp)
         """
     }
 
@@ -293,6 +290,17 @@ enum BoxBootstrap {
 
     /// What a script that still runs is busy with, as its last `step: ` line.
     static func look(session: String) -> String { "cat \"${TAKO_SHM_DIR:-/dev/shm}\"/\(shellQuote("tako-step-" + session)) 2>/dev/null; true" }
+
+    /// Gives git the GitHub sign-in the box was sent, in its environment only: no argument, file or
+    /// log has it. Without it git is refused first and then starts gh to ask for the same token.
+    /// No single quotes: `catchUp` passes it to `sh -c` inside them.
+    private static let sign = """
+    sign() {
+      [ -n "${GH_TOKEN:-}" ] || return 0
+      auth=$(printf "x-access-token:%s" "$GH_TOKEN" | base64 | tr -d "\\n")
+      export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+    }
+    """
 
     /// One git command that needs the server; `$said` is what went wrong. git waits minutes for a
     /// connection that never comes, and has no setting for it. Its packet trace (branch names, no
@@ -304,11 +312,13 @@ enum BoxBootstrap {
       for child in $(ps -eo pid=,ppid= | awk -v of="$1" '$2 == of { print $1 }'); do end_all "$child"; done
       kill "$1" 2>/dev/null
     }
-    ask_server() {
+    \(sign)
+    unsigned=""
+    ask_once() {
       heard="$shm/tako-git-heard"; words="$shm/tako-git-words"; stalled=""
       rm -f "$heard" "$words"
       ends=$(($(date +%s) + \(connectSeconds)))
-      GIT_TRACE_PACKET="$heard" git "$@" >/dev/null 2>"$words" &
+      ( [ -n "$unsigned" ] || sign; export GIT_TRACE_PACKET="$heard"; exec git "$@" ) >/dev/null 2>"$words" &
       asking=$!
       while [ ! -s "$heard" ] && kill -0 "$asking" 2>/dev/null; do
         if [ "$(date +%s)" -ge "$ends" ]; then stalled=1; end_all "$asking"; break; fi
@@ -323,13 +333,30 @@ enum BoxBootstrap {
       rm -f "$heard" "$words"
       return $answered
     }
+    # A token GitHub no longer takes also closes a public project, which anyone can read without one.
+    ask_server() {
+      ask_once "$@" && return
+      [ -n "${GH_TOKEN:-}" ] && [ -z "$unsigned" ] || return 1
+      case "$said" in *"not found"*|*"could not read Username"*|*"uthentication failed"*|*"error: 40"*) ;; *) return 1 ;; esac
+      first=$said; unsigned=1
+      ask_once "$@" && return
+      said=$first; unsigned=""
+      return 1
+    }
     # Asking again would get the same answer.
     refused() { case "$said" in *"not found"*|*"could not read Username"*|*"uthentication failed"*|*"ermission"*|*"No space"*|*"not our ref"*) return 0 ;; esac; return 1; }
     """
 
     /// The latest code, and what is there without it. `$stale` is why there is none.
     private static let fetch = """
-    age() { echo $(($(date +%s) - $(head -n 1 "$1" 2>/dev/null || echo 0))); }
+    # Seconds since the time written in file $1. Without one, or with one still to come (the box's
+    # clock was set back), that is long ago.
+    age() {
+      at=$(head -n 1 "$1" 2>/dev/null); past=$(date +%s)
+      case "$at" in ""|*[!0-9]*) at=0 ;; esac
+      [ "$at" -le "$past" ] || at=0
+      echo $((past - at))
+    }
     ago() {
       past=$(($(date +%s) - $1))
       if [ $past -lt 120 ]; then echo "a minute"; elif [ $past -lt 7200 ]; then echo "$((past / 60)) minutes"
@@ -345,14 +372,37 @@ enum BoxBootstrap {
       elif names_commit && (cd "$repo" && git rev-parse -q --verify "$TAKO_WT_BASE^{commit}") >/dev/null 2>&1; then base="$TAKO_WT_BASE"
       else return 1; fi
     }
+    # Whole or not at all: others read these without the lock.
+    mark() { { mkdir -p "${1%/*}" && date +%s > "$1.new" && mv -f "$1.new" "$1"; } 2>/dev/null; }
     # Also on disk: a box that comes back has lost its RAM, not its clone.
-    have_latest() { date +%s > "$fetched"; cp "$fetched" "$repo/.git/tako-fetched"; rm -f "$failed"; stale=""; }
+    have_latest() { mark "$fetched"; mark "$repo/.git/tako-fetched"; rm -f "$failed"; stale=""; }
+    all_age() { if [ -f "$fetched" ]; then age "$fetched"; else age "$repo/.git/tako-fetched"; fi; }
+    # Of the one branch that was fetched alone.
+    base_fetched="$repo/.git/tako-fetched.of/${TAKO_WT_BASE:-}.at"
+    # An agent with a worktree of its own needs the branch it starts from. The clone's own folder, a
+    # commit, and a move, which compares its commits with GitHub's, may need any.
+    needs_all() { [ -z "${TAKO_WT_PATH:-}" ] || [ -z "${TAKO_WT_BASE:-}" ] || [ -n "${TAKO_HOLD:-}" ] || names_commit; }
+    is_fresh() {
+      [ "$(all_age)" -lt \(fetchedSeconds) ] && return 0
+      ! needs_all && [ "$(age "$base_fetched")" -lt \(fetchedSeconds) ]
+    }
+    # Everything, too, when GitHub has no branch by that name.
+    fetch_needed() {
+      if ! needs_all; then
+        if ask_server -C "$repo" fetch -q --no-tags origin "+refs/heads/$TAKO_WT_BASE:refs/remotes/origin/$TAKO_WT_BASE"; then
+          find_base && { mark "$base_fetched"; rm -f "$failed"; stale=""; return 0; }
+        else
+          case "$said" in *"find remote ref"*) ;; *) return 1 ;; esac
+        fi
+      fi
+      ask_server -C "$repo" fetch -q origin && have_latest
+    }
     get_latest() {
       # Agents that start together don't each wait for a server that doesn't answer.
       if [ "$(age "$failed")" -lt \(fetchedSeconds) ] && { carries_work || find_base; }; then stale=$(tail -n 1 "$failed"); return; fi
       step "Getting the latest code"
       for try in 1 2; do
-        ask_server -C "$repo" fetch -q origin && { have_latest; return; }
+        fetch_needed && return
         # Short: the note must keep its end, how to update, on the agent's timeline.
         stale=$(printf '%s' "${said:-git gave no reason}" | cut -c1-90)
         refused && break
@@ -367,7 +417,7 @@ enum BoxBootstrap {
       if [ -z "$made" ]; then echo "note: the box couldn't get the latest code from GitHub ($stale). The agent goes on with the code in its folder."; return 0; fi
       case "$base" in
         HEAD) branch=$(cd "$repo" && git rev-parse --abbrev-ref HEAD 2>/dev/null); at="" ;;
-        origin/*) branch=${base#origin/}; at=$(cat "$repo/.git/tako-fetched" 2>/dev/null) ;;
+        origin/*) branch=${base#origin/}; at=$(cat "$repo/.git/tako-fetched" "$base_fetched" 2>/dev/null | sort -n | tail -n 1) ;;
         *) return 0 ;;
       esac
       if [ -n "$at" ]; then old="from $(ago "$at") ago"; else old="whose newest commit is from $(cd "$repo" && git log -1 --format=%cs "$base" 2>/dev/null)"; fi
@@ -375,8 +425,28 @@ enum BoxBootstrap {
     }
     """
 
+    /// The other branches and the tags, once the agent runs, by a job of its own that nobody waits for:
+    /// the agent may ask for them, and what counts as pushed is counted against them. It holds no
+    /// lock of the setup's. git changes no branch that somebody else has fetched since it looked, so
+    /// it can't take one back. It writes down when it began, as that is how new its answer is. Of the
+    /// secrets it keeps GitHub's alone, which the agent has as well.
+    private static let catchUp = """
+    if [ -z "$stale" ] && [ "$(all_age)" -ge \(fetchedSeconds) ]; then
+      env \(unsetAll(but: ["GH_TOKEN"])) "$(command -v setsid || command -v nohup)" sh -c '
+        \(sign)
+        exec 7>"$2.lock"; flock -w 1 7 || exit 0
+        began=$(date +%s); sign
+        nice git -C "$1" fetch -q origin 7>&- || exit 0
+        for at in "$2" "$1/.git/tako-fetched"; do echo "$began" > "$at.job" && mv -f "$at.job" "$at"; done
+      ' sh "$repo" "$fetched" </dev/null >/dev/null 2>&1 8>&- 9>&- &
+    fi
+    """
+
     /// Takes the secrets and the bridge variables out of a program's environment, for `env`.
-    private static var unset: String { (exportedNames + [BoxCarry.variable]).map { "-u \($0)" }.joined(separator: " ") }
+    private static var unset: String { unsetAll(but: []) }
+    private static func unsetAll(but kept: Set<String>) -> String {
+        (exportedNames + [BoxCarry.variable]).filter { !kept.contains($0) }.map { "-u \($0)" }.joined(separator: " ")
+    }
 
     // MARK: - Steps a prepared box shares (GoldenBox)
 

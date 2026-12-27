@@ -107,6 +107,29 @@ final class CloudSafetyTests: XCTestCase {
         return ((result["content"] as? [[String: Any]])?.first?["text"] as? String ?? "", result["isError"] as? Bool ?? false)
     }
 
+    func testASessionThatEndsWhileItsRequestArrivesIsRefused() throws {
+        let id = UUID()
+        CloudRegistry.add(id, project: "atlas")
+        defer { CloudRegistry.remove(id) }
+        func read(removing: Bool) throws -> HookServer.ReadOutcome {
+            var ends: [Int32] = [0, 0]
+            XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends), 0)
+            let writer = ends[1]
+            defer { Darwin.close(ends[0]); Darwin.close(writer) }
+            let head = "POST /hook/claude HTTP/1.1\r\nX-HT-Session: \(id.uuidString)\r\nAuthorization: Bearer \(HookServer.remoteToken(for: id.uuidString))\r\nContent-Length: 2\r\n\r\n"
+            XCTAssertTrue(HTTPConnection.write(writer, Data(head.utf8)))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+                if removing { CloudRegistry.remove(id) }
+                HTTPConnection.write(writer, Data("{}".utf8))
+            }
+            return HookServer.readRequest(ends[0], deadline: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 5_000_000_000)
+        }
+        guard case .request(let request, let caller) = try read(removing: false) else { return XCTFail("still live") }
+        XCTAssertEqual(request.body, Data("{}".utf8))
+        XCTAssertEqual(caller, HookServer.Caller(session: id.uuidString, isRemote: true))
+        XCTAssertEqual(try read(removing: true), .unauthorized)
+    }
+
     // MARK: - 1. Nothing is typed into a pane that isn't attached
 
     func testMessagesWaitUntilThePaneIsAttachedToItsBox() throws {
@@ -660,5 +683,45 @@ final class CloudSafetyTests: XCTestCase {
         XCTAssertTrue(sessions.launchLine(for: spec, resume: true, task: nil).hasSuffix(" start\n"))
         StartPermit(cloud: true, mayStartBox: true).apply(to: &spec)
         XCTAssertTrue(sessions.launchLine(for: spec, resume: false, task: nil).hasSuffix(" start\n"))
+    }
+
+    /// With the last cloud pane closed nothing of it is watched any longer, and a box that still runs
+    /// is stopped all the same.
+    func testNothingIsWatchedWithoutCloudAgentsAndTheirBoxIsStillStopped() async throws {
+        let repo = home.appendingPathComponent("atlas").path
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        for arguments in [["init", "-q"], ["remote", "add", "origin", "https://github.com/o/r.git"]] { XCTAssertNotNil(runGit(["-C", repo] + arguments)) }
+        _ = runGit(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"])
+        // Left running by the last Tako, at a price that is over any day's limit within a second.
+        let key = CloudProject(root: home.path, name: home.lastPathComponent).key, box = "bx_abcd2345"
+        var ledger = BoxLedger()
+        ledger.open(box: box, project: key, until: Date().addingTimeInterval(1200), multiplier: 100_000_000, now: Date().addingTimeInterval(-60))
+        try JSONEncoder().encode(ledger).write(to: CloudSessions.directory.appendingPathComponent(CloudFile.usage))
+        try JSONEncoder().encode([key: BoxRecord(boxID: box, bootstrapVersion: nil)]).write(to: CloudSessions.directory.appendingPathComponent(CloudFile.boxes))
+
+        let provider = FakeBoxProvider()
+        let sessions = CloudSessions(provider: provider)
+        XCTAssertFalse(sessions.isWatching)
+        var spec = LaunchSpec(label: "api", kind: .codex, cwd: repo)
+        registered.append(spec.id)
+        StartPermit(cloud: true, mayStartBox: false).apply(to: &spec)
+        _ = sessions.launchLine(for: spec, resume: false, task: nil)
+        XCTAssertTrue(sessions.isWatching)
+        sessions.sessionClosed(spec)
+        sessions.tick([])
+        XCTAssertFalse(sessions.isWatching)
+        let deadline = Date().addingTimeInterval(20)
+        while provider.count("stop \(box)") == 0, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(provider.count("stop \(box)"), 1)
+        XCTAssertFalse(sessions.isWatching)
+
+        // The next one is watched again, for as long as it is open.
+        _ = sessions.launchLine(for: spec, resume: false, task: nil)
+        XCTAssertTrue(sessions.isWatching)
+        sessions.tick([])
+        XCTAssertTrue(sessions.isWatching)
+        sessions.sessionClosed(spec)
+        sessions.tick([])
+        XCTAssertFalse(sessions.isWatching)
     }
 }

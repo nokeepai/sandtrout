@@ -143,13 +143,74 @@ enum ScrollbackCap {
     /// The limit to impose over `configText` (the user's files, in load order), or nil when theirs
     /// is within the cap or unset (Tako's own 3 MB then applies).
     static func cappedLimit(configText: String) -> UInt64? {
-        let values = configText.split(whereSeparator: \.isNewline).compactMap { line -> UInt64? in
-            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            guard parts.count == 2, parts[0] == "scrollback-limit" else { return nil }
-            return UInt64(parts[1].replacingOccurrences(of: "_", with: ""))
-        }
-        guard let last = values.last, last > maxBytes else { return nil }
+        let limits = values(of: "scrollback-limit", in: configText).compactMap(bytes)
+        guard let last = limits.last, last > maxBytes else { return nil }
         return maxBytes
+    }
+
+    /// What `key` is set to, line by line, as Ghostty reads it: a comment has its own line, so a
+    /// `#` after a value is part of it, and quotes around a whole value go.
+    private static func values(of key: String, in configText: String) -> [String] {
+        configText.split(whereSeparator: \.isNewline).compactMap { line in
+            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard parts.count == 2, parts[0] == key else { return nil }
+            return unquoted(parts[1])
+        }
+    }
+
+    private static func unquoted(_ value: String) -> String {
+        value.count >= 2 && value.hasPrefix("\"") && value.hasSuffix("\"") ? String(value.dropFirst().dropLast()) : value
+    }
+
+    /// Nil for a value Ghostty refuses (it then keeps the one before): anything after the number,
+    /// such as a comment, does that.
+    private static func bytes(_ value: String) -> UInt64? {
+        // Set to nothing, an option goes back to Ghostty's default.
+        if value.isEmpty { return maxBytes }
+        let digits = value.replacingOccurrences(of: "_", with: "").lowercased()
+        for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] where digits.hasPrefix(prefix) {
+            return UInt64(digits.dropFirst(2), radix: radix)
+        }
+        return UInt64(digits)
+    }
+
+    /// The text of every file Ghostty loads, in its order: the default files, then those their
+    /// `config-file` lines name, then the ones named in these. Each included file loads once.
+    static func configText(startingAt files: [URL], home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+        var texts: [String] = []
+        var included: [URL] = []
+        var index = 0
+        func load(_ file: URL) {
+            // Only regular files, as in Ghostty: a pipe would hold up the launch.
+            guard (try? file.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  let data = try? Data(contentsOf: file) else { return }
+            let text = String(decoding: data, as: UTF8.self).trimmingPrefix("\u{FEFF}")
+            texts.append(String(text))
+            for value in values(of: "config-file", in: String(text)) {
+                // Set to nothing, it drops the files named so far that haven't loaded yet.
+                if value.isEmpty { included.removeSubrange(index...) }
+                if let next = includedFile(value, from: file, home: home) { included.append(next) }
+            }
+        }
+        files.forEach(load)
+        var loaded: Set<String> = []
+        while index < included.count {
+            let file = included[index]
+            index += 1
+            if loaded.insert(file.path).inserted { load(file) }
+        }
+        return texts.joined(separator: "\n")
+    }
+
+    /// The file a `config-file` value names: `?` marks one that may be missing, `~/` is the home
+    /// folder, and any other relative path starts at the file that names it.
+    private static func includedFile(_ value: String, from file: URL, home: URL) -> URL? {
+        let path = unquoted(value.hasPrefix("?") ? String(value.dropFirst()) : value)
+        guard !path.isEmpty else { return nil }
+        if path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+        if path.hasPrefix("~/") { return home.appendingPathComponent(String(path.dropFirst(2))) }
+        return file.deletingLastPathComponent().appendingPathComponent(path).resolvingSymlinksInPath()
     }
 
     /// The files Ghostty loads by default on macOS, in its order (later ones win).
@@ -164,8 +225,7 @@ enum ScrollbackCap {
 
     /// A one-line config setting the cap, when the user's files go over it.
     static func overrideFile() -> URL? {
-        let text = userConfigFiles().compactMap { try? String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
-        guard let limit = cappedLimit(configText: text) else { return nil }
+        guard let limit = cappedLimit(configText: configText(startingAt: userConfigFiles())) else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("tako-scrollback-cap.conf")
         guard (try? "scrollback-limit = \(limit)\n".write(to: url, atomically: true, encoding: .utf8)) != nil else { return nil }
         NSLog("tako: scrollback-limit capped at %llu bytes per terminal", limit)

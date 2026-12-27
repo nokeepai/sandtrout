@@ -199,8 +199,10 @@ extension SessionStore {
     func showOpenedBySumi(_ opened: [TerminalSession]) {
         let now = Date()
         sumiOpened.removeAll { entry in now.timeIntervalSince(entry.at) > 20 || !sessions.contains { $0.id == entry.id } }
+        let opened = opened.filter { !$0.spec.isSubagent }
+        guard !opened.isEmpty else { return }
         sumiOpened += opened.map { (id: $0.id, at: now) }
-        let group = sumiOpened.compactMap { entry in sessions.first { $0.id == entry.id } }
+        let group = sumiOpened.compactMap { entry in sessions.first { $0.id == entry.id && !$0.spec.isSubagent } }
         guard group.count > 1 else {
             if let only = group.first { select(only) }
             return
@@ -218,7 +220,7 @@ extension SessionStore {
     func arrange(layout: LayoutMode?, focus: TerminalSession?, tiles: LayoutNode?) {
         if let tiles {
             let shown = Set(tiles.leaves)
-            for session in sessions where !session.isSumi {
+            for session in sessions where !session.isSumi && !session.spec.isSubagent {
                 if session.kind == .server {
                     session.pinnedToGrid = shown.contains(session.id)
                     if shown.contains(session.id) { session.spec.minimized = nil }
@@ -268,7 +270,7 @@ extension SessionStore {
         guard let saved = savedLayouts[name] else { return nil }
         let tiles = saved.tiles.flatMap(layoutNode)
         var focus = saved.focus.flatMap(find)
-        if let shown = focus, shown.isSumi || tiles.map({ !$0.contains(shown.id) }) == true { focus = nil }
+        if let shown = focus, shown.isSumi || shown.spec.isSubagent || tiles.map({ !$0.contains(shown.id) }) == true { focus = nil }
         if saved.tiles != nil && tiles == nil && focus == nil { return nil }
         arrange(layout: saved.layout, focus: focus, tiles: tiles)
         let shown = tiles?.leaves ?? focus.map { [$0.id] } ?? []
@@ -291,7 +293,7 @@ extension SessionStore {
         var seen = Set<UUID>()
         func build(_ spec: TileSpec) -> LayoutNode? {
             if let label = spec.terminal {
-                guard let session = find(label), !session.isSumi, seen.insert(session.id).inserted else { return nil }
+                guard let session = find(label), !session.isSumi, !session.spec.isSubagent, seen.insert(session.id).inserted else { return nil }
                 return .leaf(session.id)
             }
             let axis: LayoutAxis = spec.split == "column" ? .vertical : .horizontal

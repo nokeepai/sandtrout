@@ -51,6 +51,12 @@ struct NotificationGate {
         told[sessionID] = nil
     }
 
+    /// The session closed. What it has waiting still goes out.
+    mutating func forget(_ sessionID: UUID) {
+        told[sessionID] = nil
+        lastPosted[sessionID] = nil
+    }
+
     enum Decision: Equatable {
         case deliver(Delivery)
         /// Held for coalescing; call `flush` at this time.

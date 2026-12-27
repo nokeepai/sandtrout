@@ -221,6 +221,8 @@ struct ControlHandler {
             searchHistory(request, reply: reply)
         case .send where callerAgent != nil:
             sendFromAgent(request, reply: reply)
+        case .read:
+            read(request, reply: reply)
         case .orphans:
             orphans(request, reply: reply)
         case .wait:
@@ -246,7 +248,7 @@ struct ControlHandler {
         switch request.cmd {
         case .list:
             var response = ControlResponse.success()
-            response.sessions = store.orderedSessions.map(listedInfo)
+            response.sessions = store.orderedSessions.filter(mayReach).map(listedInfo)
             if let agent = callerAgent, !agent.spec.isCloud { response.text = Self.machineLine(Steward.shared) }
             return response
         case .hook:
@@ -294,8 +296,6 @@ struct ControlHandler {
             }
         case .send:
             return send(request)
-        case .read:
-            return read(request)
         case .focus:
             guard isUser else { return .failure("only the user can change focus") }
             guard let target = resolve(request.target) else { return notFound(request.target) }
@@ -351,7 +351,7 @@ struct ControlHandler {
         case .link:
             guard isUser else { return .failure("only the user controls Tako Link") }
             return link(request)
-        case .permission, .subscribe, .browser, .heavy, .act, .sumi, .wait, .changes, .logs, .orphans, .doctor, .quit:
+        case .read, .permission, .subscribe, .browser, .heavy, .act, .sumi, .wait, .changes, .logs, .orphans, .doctor, .quit:
             return .success()
         }
     }
@@ -363,11 +363,12 @@ struct ControlHandler {
 
     func resolve(_ target: String?) -> TerminalSession? {
         guard let target, !target.isEmpty else { return nil }
-        return store.find(target)
+        guard let session = store.find(target), mayReach(session) else { return nil }
+        return session
     }
 
     func notFound(_ target: String?) -> ControlResponse {
-        let known = store.sessions.map { "@" + $0.label }.joined(separator: ", ")
+        let known = store.sessions.filter(mayReach).map { "@" + $0.label }.joined(separator: ", ")
         let listed = "Known: \(known.isEmpty ? "none" : known)"
         guard let target, !target.trimmingCharacters(in: .whitespaces).isEmpty else {
             return .failure("say which terminal: pass terminal, e.g. \"@api\". \(listed)")
@@ -403,15 +404,15 @@ struct ControlHandler {
             // An agent's helpers bill the same subscription it does.
             spec.account = parent.spec.account ?? AgentAccount.defaultID
         }
-        func respond(_ session: TerminalSession) {
-            var response = ControlResponse.success(text: "@\(session.label)")
-            response.session = session.info()
-            reply(response)
-        }
         let (store, select) = (self.store, isUser)
         withModel(request, for: spec, reply: reply) { spec, _ in
             Task { @MainActor in
-                respond(await store.launch(spec, select: select, worktree: request.worktree ?? false, task: request.text))
+                reply(await store.answerOnceHeld { onHeld in
+                    let session = await store.launch(spec, select: select, worktree: request.worktree ?? false, task: request.text, onHeld: onHeld)
+                    var response = ControlResponse.success(text: "@\(session.label)")
+                    response.session = session.info()
+                    return response
+                })
             }
         }
     }
@@ -424,9 +425,12 @@ struct ControlHandler {
             reply(.failure("kind must be claude, codex or agy"))
             return
         }
+        guard Delegator.depth(of: parent.spec) < Delegator.deepest else {
+            return reply(.failure("helpers can go only \(Delegator.deepest) levels deep. Do the work yourself or ask your parent"))
+        }
+        guard (request.helpers ?? 1) > 0 else { return reply(.failure("helpers must be at least 1")) }
         if request.command?.isEmpty == false {
-            reply(.failure("agents can't pass extra arguments to new agents"))
-            return
+            return reply(.failure("agents can't pass extra arguments to new agents"))
         }
         let task = sanitizeMessage(request.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty else {
@@ -439,24 +443,17 @@ struct ControlHandler {
         case .success(let place): whereTo = place
         case .failure(let refusal): return reply(.failure(refusal.description))
         }
-        // A cloud agent's own folder is on its box; here only the project's is.
-        let cwd = request.cwd ?? (parent.spec.isCloud ? parent.spec.cwd : parent.spec.workPath)
-        let worktree = request.worktree ?? true
-        var spec = LaunchSpec(label: request.label ?? "", kind: kind, cwd: cwd)
-        if spec.labelSource == .user { spec.labelSource = .agent }
-        if parent.kind == kind {
-            spec.account = parent.spec.account ?? AgentAccount.defaultID
-            spec.options = parent.spec.options
+        guard let spec = parent.helperSpec(request, kind: kind, task: task, whereTo: whereTo) else {
+            return reply(.failure("show must be subagent or terminal"))
         }
-        spec.delegatedBy = Delegator(session: parent.id, label: parent.label, depth: Delegator.depth(of: parent.spec) + 1)
-        spec.cloud = parent.spec.isCloud ? true : HelperPlace.isCloud(whereTo)
-        withModel(request, for: spec, reply: reply) { [store] spec, model in
-            let place = abbreviateHome(cwd) + (worktree ? " · own worktree" : "") + (model.map { " · " + $0 } ?? "")
+        let worktree = request.worktree ?? true
+        withModel(request, for: spec, reply: reply) { [store] spec, _ in
+            let terms = LocalHelperTerms(parent: parent, spec: spec, worktree: worktree)
+            let place = terms.place
             let ask = HelperStart(parent: parent, title: "@\(parent.label) wants to start a \(kind.displayName) agent",
-                                  place: place, task: task, folder: cwd,
-                                  key: ["agent", parent.id.uuidString, kind.rawValue, cwd, place, request.label ?? "", whereTo?.rawValue ?? "", task]
-                                      .joined(separator: "|"),
-                                  call: request.call, whereTo: whereTo, helpers: request.helpers)
+                                  place: place, task: task, folder: spec.cwd,
+                                  key: terms.key + [spec.show?.rawValue ?? "", request.label ?? "", task].description,
+                                  call: request.call, whereTo: whereTo, helpers: request.helpers, localTerms: terms)
             store.askToStartHelper(ask, reply: { reply($0) }) { permit, respond in
                 var spec = spec
                 permit.apply(to: &spec)
@@ -482,7 +479,9 @@ struct ControlHandler {
                                 reply: @escaping (ControlResponse) -> Void) {
         let store = self.store
         let answer = LaunchAnswer()
-        admit(permit) { Task { @MainActor in
+        if spec.isSubagent { store.queuedHelpers.append(spec) }
+        admit(permit, label: spec.label) { Task { @MainActor in
+            defer { if spec.isSubagent { store.queuedHelpers.removeAll { $0.id == spec.id } } }
             // Held back for a while, it may start after the agent that wanted it is gone.
             guard store.sessions.contains(where: { $0 === parent }) else {
                 SwarmBook.shared.giveBack(permit.swarm)
@@ -491,7 +490,14 @@ struct ControlHandler {
             }
             // The board holds this Mac's agents' notes, which one on a box has no business relaying.
             let briefed = parent.spec.isCloud ? task : await store.withTeamBoard(task, folder: spec.cwd)
-            let child = await store.launch(spec, select: false, worktree: worktree, task: briefed)
+            guard store.sessions.contains(where: { $0 === parent }),
+                  spec.options?.mode?.allowsMore(than: parent.helperMode) != true else {
+                SwarmBook.shared.giveBack(permit.swarm)
+                let reason = "helper cancelled because its parent closed or its permissions changed"
+                if answer.sent { parent.postLater(takoNotePrefix + reason, from: nil) } else { reply(.failure(reason)) }
+                return
+            }
+            let child = await store.launch(spec, select: false, worktree: worktree, task: briefed, admitted: true)
             SwarmBook.shared.joined(child.id, permit.swarm)
             child.record(.note, "Started by @\(parent.label)")
             parent.record(.note, "Delegated to @\(child.label)")
@@ -516,8 +522,8 @@ struct ControlHandler {
 
     /// Through the steward, which holds a launch back while this Mac is short of memory. Helpers
     /// the user let start in the cloud take next to none here, and their number was agreed to.
-    private func admit(_ permit: StartPermit, _ launch: @escaping () -> Void) {
-        if permit.swarm != nil { launch() } else { Steward.shared.enqueueLaunch(launch) }
+    private func admit(_ permit: StartPermit, label: String, _ launch: @escaping () -> Void) {
+        if permit.swarm != nil { launch() } else { Steward.shared.enqueueLaunch(label: label, launch) }
     }
 
     /// For a local start that has to wait: that the cloud wouldn't, where it is set up. Nothing
@@ -532,20 +538,26 @@ struct ControlHandler {
 
     // MARK: - Closing one's own helpers
 
-    /// The caller's cloud helper `request` names, if it is one. Its files stay on the box, so
-    /// closing it loses nothing but the process; a local agent stays the user's to close.
+    /// Local terminals, including helpers the user promoted, stay the user's to close.
     private func ownHelper(_ request: ControlRequest) -> TerminalSession? {
         guard let me = callerAgent, request.targets?.isEmpty ?? true, let target = resolve(request.target),
-              target.spec.isCloud, target.spec.delegatedBy?.session == me.id else { return nil }
+              target.spec.isCloud || target.spec.isSubagent, target.spec.delegatedBy?.session == me.id else { return nil }
         return target
     }
 
     private func closeOwnHelper(_ request: ControlRequest) -> ControlResponse {
         guard let me = callerAgent, let helper = ownHelper(request) else { return .failure("only the user can close terminals") }
+        if request.flag == true { return helper.stopSubagent() }
+        guard store.busyHelpers(of: helper).isEmpty else { return .failure("that helper still has helpers running") }
+        let path = helper.spec.workPath
+        let branch = helper.git?.branch ?? helper.spec.worktreeBranch
         // Its parent knows: no report that it was closed.
         helper.spec.delegatedBy?.reported = true
         helper.record(.note, "Closed by @\(me.label), which started it")
         store.close(helper)
+        if !helper.spec.isCloud {
+            return .success(text: "closed @\(helper.label). Work stays in \(path)" + (branch.map { " on branch \($0)" } ?? ""))
+        }
         return .success(text: "closed @\(helper.label)" + (helper.spec.worktreeBranch.map { ". What it left is on the box, on branch \($0)" } ?? ""))
     }
 
@@ -654,14 +666,14 @@ struct ControlHandler {
         // for a batch. When anything is held back Sumi hears so right away.
         let batch = LaunchBatch()
         for index in 1...count {
-            admit(permit) { Task { @MainActor in
-                var spec = LaunchSpec(label: base.isEmpty || count == 1 ? base : "\(base)-\(index)",
-                                      kind: kind, cwd: folder)
+            let label = base.isEmpty || count == 1 ? base : "\(base)-\(index)"
+            admit(permit, label: label) { Task { @MainActor in
+                var spec = LaunchSpec(label: label, kind: kind, cwd: folder)
                 permit.apply(to: &spec)
                 if spec.labelSource == .user { spec.labelSource = .agent }
                 spec.options = options
                 let briefed = await store.withTeamBoard(task, folder: folder)
-                let child = await store.launch(spec, select: false, isolateIfPossible: isolate, task: briefed)
+                let child = await store.launch(spec, select: false, isolateIfPossible: isolate, task: briefed, admitted: true)
                 SwarmBook.shared.joined(child.id, permit.swarm)
                 if autoTrust { store.startupGate.trustOnStart(child.id) }
                 child.record(.note, "Started by Sumi")
@@ -751,11 +763,15 @@ struct ControlHandler {
             }
             if !specs.contains(where: { $0.id == spec.id }) { specs.append(spec) }
         }
+        return await store.answerOnceHeld { [store] onHeld in await Self.reopen(specs, in: store, onHeld: onHeld) }
+    }
+
+    private static func reopen(_ specs: [LaunchSpec], in store: SessionStore, onHeld: @escaping (String) -> Void) async -> ControlResponse {
         var reopened: [TerminalSession] = []
         var lines: [String] = []
         for spec in specs {
             if spec.isCloud { CloudSessions.startsNoBox(spec.id) }
-            let (opened, note) = await store.reopenExplained(spec)
+            let (opened, note) = await store.reopenExplained(spec, onHeld: onHeld)
             guard let session = opened else {
                 // The detail names the agent and why; the headline would only repeat it.
                 lines.append(note ?? store.lastError?.detail ?? "@\(spec.label) couldn't be reopened")
@@ -801,13 +817,15 @@ struct ControlHandler {
         spec.agentSessionId = id
         spec.options = AppSettings.defaultMode.map { AgentOptions(mode: $0) }
         guard store.resuming.insert(id).inserted else { return .failure("that conversation is already being resumed") }
-        defer { store.resuming.remove(id) }
-        let session = await store.launch(spec, resume: true, select: false)
-        session.record(.note, "Resumed by Sumi")
-        store.showOpenedBySumi([session])
-        var response = ControlResponse.success(text: "resumed @\(session.label) in \(abbreviateHome(folder))")
-        response.session = session.info()
-        return response
+        return await store.answerOnceHeld { [store, spec] onHeld in
+            defer { store.resuming.remove(id) }
+            let session = await store.launch(spec, resume: true, select: false, onHeld: onHeld)
+            session.record(.note, "Resumed by Sumi")
+            store.showOpenedBySumi([session])
+            var response = ControlResponse.success(text: "resumed @\(session.label) in \(abbreviateHome(folder))")
+            response.session = session.info()
+            return response
+        }
     }
 
     /// Pops terminals out of the canvas into their own windows, or puts them back.
@@ -818,6 +836,7 @@ struct ControlHandler {
         var moved: [String] = []
         for name in names {
             guard let session = resolve(name) else { return notFound(name) }
+            guard !session.spec.isSubagent else { return .failure("open its terminal first") }
             guard !session.isSumi else { return .failure("Sumi has its own panel") }
             if back {
                 guard session.isDetached else { continue }
@@ -1129,6 +1148,7 @@ struct ControlHandler {
         var focus: TerminalSession?
         if let target = request.target, !target.isEmpty {
             guard let session = resolve(target) else { return notFound(target) }
+            guard !session.spec.isSubagent else { return .failure("open its terminal first") }
             guard !session.isSumi else { return .failure("Sumi stays in the sidebar; focus another terminal") }
             focus = session
         }
@@ -1155,6 +1175,7 @@ struct ControlHandler {
     private func tileNode(_ spec: TileSpec, seen: inout Set<UUID>) -> Result<LayoutNode, TileError> {
         if let label = spec.terminal {
             guard let session = resolve(label) else { return .failure(TileError(message: notFound(label).error ?? "unknown terminal")) }
+            guard !session.spec.isSubagent else { return .failure(TileError(message: "open its terminal first")) }
             guard !session.isSumi else { return .failure(TileError(message: "Sumi stays in the sidebar; leave it out of the tiles")) }
             guard !session.isDetached else { return .failure(TileError(message: "@\(session.label) is in its own window; detach_terminals back first")) }
             guard seen.insert(session.id).inserted else { return .failure(TileError(message: "@\(session.label) appears twice")) }
@@ -1249,36 +1270,42 @@ struct ControlHandler {
 
     /// Agents can read agents and servers. Shell scrollback can hold secrets, so only the user
     /// reads shells.
-    private func read(_ request: ControlRequest) -> ControlResponse {
-        guard let target = resolve(request.target) else { return notFound(request.target) }
+    private func read(_ request: ControlRequest, reply: @escaping ControlServer.Reply) {
+        guard let target = resolve(request.target) else { return reply(notFound(request.target)) }
         if !isUser && target.kind == .shell && target.id != callerSession?.id {
-            return .failure("@\(target.label) is a shell; agents can't read shells")
+            return reply(.failure("@\(target.label) is a shell; agents can't read shells"))
         }
         if callerSumi != nil { store.sumiSaw(store.consentKeys(target)) }
-        if !isUser { return readForAgent(target, request) }
+        if !isUser { return readForAgent(target, request, reply: reply) }
         let lines = max(1, min(request.lines ?? 60, 2000))
-        // Asleep, the terminal holds a bare shell; the agent's last screen is what was asked for.
-        if let kept = target.asleepScreen {
-            let screen = kept.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines).joined(separator: "\n")
-            return .success(text: withConversation(of: target, screen: screen, lines: lines))
+        let screen = shown(target, lines: lines)
+        // Fullscreen agents hold one screenful; a read asking for more gets the conversation's
+        // tail from the transcript above the screen.
+        answerRead(conversationSource(of: target), reply: reply) { source in
+            AgentTranscript.compose(conversation: source?.conversation(beside: screen, lines: lines) ?? [], screen: screen, lines: lines)
         }
-        return .success(text: withConversation(of: target, screen: target.surface.readText(lastLines: lines), lines: lines))
     }
 
-    /// Fullscreen agents hold one screenful; a read asking for more gets the conversation's
-    /// tail from the transcript above the screen.
-    private func withConversation(of target: TerminalSession, screen: String, lines: Int) -> String {
-        AgentTranscript.compose(conversation: conversation(of: target, screen: screen, lines: lines), screen: screen, lines: lines)
+    /// The last lines a terminal shows. Asleep, it holds a bare shell; the agent's last screen is
+    /// what was asked for.
+    func shown(_ target: TerminalSession, lines: Int) -> String {
+        guard let kept = target.asleepScreen else { return target.surface.readText(lastLines: lines) }
+        return kept.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines).joined(separator: "\n")
     }
 
-    /// The end of an agent's conversation, when `screen` leaves room for it; empty otherwise.
-    func conversation(of target: TerminalSession, screen: String, lines: Int) -> [String] {
-        let shown = screen.split(separator: "\n", omittingEmptySubsequences: false).count
-        guard !target.spec.isCloud, lines > shown + 1, target.kind.adapter != nil,
-              let id = target.spec.agentSessionId else { return [] }
+    /// Where an agent's transcript is to be found; nil when it has none on this Mac.
+    func conversationSource(of target: TerminalSession) -> ConversationSource? {
+        guard !target.spec.isCloud, target.kind.adapter != nil, let id = target.spec.agentSessionId else { return nil }
         let root = AccountStore.shared.given(target.spec.account, kind: target.kind).homeDirectory
-        return AgentTranscript.conversation(
-            kind: target.kind, id: id, cwds: [target.spec.workPath, expandTilde(target.spec.cwd)], root: root)
+        return ConversationSource(kind: target.kind, id: id, cwds: [target.spec.workPath, expandTilde(target.spec.cwd)], root: root)
+    }
+
+    /// Replies with `text`, made off the main thread when there is a transcript to read. It works on
+    /// copies only, so the terminal may close meanwhile and the caller still gets what it showed.
+    func answerRead(_ source: ConversationSource?, reply: @escaping ControlServer.Reply,
+                    text: @escaping @Sendable (ConversationSource?) -> String) {
+        guard let source else { return reply(.success(text: text(nil))) }
+        DispatchQueue.global(qos: .userInitiated).async { reply(.success(text: text(source))) }
     }
 
     /// Agents rename only themselves, never over a name the user chose, and never onto a label

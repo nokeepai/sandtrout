@@ -51,20 +51,47 @@ struct Restoration {
         return all
     }
 
-    /// The order to recreate them in: the one on screen, then the rest as listed, browsers last
-    /// (the first one starts Chromium, which holds the main thread).
+    /// The order to recreate them in: the one on screen, then the rest as listed with what the
+    /// shelf hides after what has a tile, browsers last (the first one starts Chromium, which
+    /// holds the main thread).
     func sequence(first: UUID?) -> [UUID] {
         let rest = order.filter { $0 != first && waiting[$0] != nil }
         let browsers = Set(rest.filter { waiting[$0]?.kind == .browser })
-        return [first].compactMap { $0 } + rest.filter { !browsers.contains($0) } + rest.filter(browsers.contains)
+        let terminals = rest.filter { !browsers.contains($0) }
+        let hidden = Set(terminals.filter { waiting[$0]?.minimized == true })
+        return [first].compactMap { $0 } + terminals.filter { !hidden.contains($0) } + terminals.filter(hidden.contains)
+            + rest.filter(browsers.contains)
     }
 
     /// What was on screen when Tako quit; else the first session with a tile. Never Sumi:
     /// selecting it opens its panel instead.
     var firstOnScreen: UUID? {
-        if let id = marks.selected, let spec = waiting[id], spec.sumi != true, spec.minimized != true { return id }
-        let shown = order.filter { waiting[$0].map { $0.sumi != true } ?? false }
+        if let id = marks.selected, let spec = waiting[id], spec.sumi != true, !spec.isSubagent, spec.minimized != true { return id }
+        let shown = order.filter { waiting[$0].map { $0.sumi != true && !$0.isSubagent } ?? false }
         return shown.first { waiting[$0]?.minimized != true } ?? shown.first
+    }
+}
+
+/// How a restored session comes back. Agents all starting at once took more memory and CPU than
+/// anything they did later, so only a few do; the others lie asleep until their turn.
+enum RestoredStart: Equatable {
+    case now
+    /// Asleep, and woken once fewer than `atOnce` are starting.
+    case inTurn
+    /// Asleep until something wakes it.
+    case asleep
+
+    static let atOnce = 3
+    /// How long an agent counts as starting: one stuck on the way mustn't hold back the rest.
+    static let startTakes: TimeInterval = 20
+
+    /// `started` agents were let start before this one. `sleepsWhenIdle`: the user lets idle agents
+    /// sleep, so one that is idle and on the shelf needn't be started only to be put to sleep.
+    static func of(_ spec: LaunchSpec, isFirst: Bool, midTurn: Bool, started: Int, memoryIsShort: Bool, sleepsWhenIdle: Bool) -> RestoredStart {
+        guard spec.kind.isAgent, !spec.isCloud, spec.sumi != true, spec.asleep != true, !isFirst else { return .now }
+        if memoryIsShort { return .asleep }
+        if spec.minimized == true, !midTurn, sleepsWhenIdle, spec.canResume { return .asleep }
+        return started < atOnce ? .now : .inTurn
     }
 }
 
@@ -168,29 +195,43 @@ extension SessionStore {
     // MARK: - Bringing sessions back
 
     /// Recreates the saved sessions, the one on screen first, one per turn of the main run loop
-    /// so the window draws and takes input in between. Git runs off the main thread.
+    /// so the window draws and takes input in between. Git runs off the main thread. Their agents
+    /// start a few at a time (RestoredStart).
     ///
     /// `copies` is what the last run started and is still running. A session never starts while
     /// one of its own is: it is held, and comes back when the last of them has gone.
     func restoreSessions(oldCopies copies: OldCopies = OldCopies(), patience: TimeInterval = 10) async {
         guard restoration.isUnderWay else { return restoreMessages() }
-        let sequence = restoration.sequence(first: restoration.firstOnScreen)
+        let first = restoration.firstOnScreen
+        let sequence = restoration.sequence(first: first)
         // Asked for together, so the lookups for the rest run while the first is being made.
         let lookups = sequence.compactMap { id in
             restoration.waiting[id].map { spec in (id, Task<PreparedSessionLaunch, Never> { await self.prepareRestore(spec) }) }
         }
-        var held: [UUID] = []
+        var held: [UUID] = [], started = 0, inTurn: [UUID] = [], asleep = 0
         for (id, lookup) in lookups {
             let prepared = await lookup.value
             guard copies.blocking(id).isEmpty else { held.append(id); continue }
-            bringBack(prepared)
+            let start = RestoredStart.of(prepared.spec, isFirst: id == first, midTurn: restoration.marks.sessions[id.uuidString]?.midTurn == true,
+                                         started: started, memoryIsShort: memoryIsShort(), sleepsWhenIdle: AppSettings.autoSleepEnabled)
+            bringBack(prepared, start)
+            switch start {
+            case .now: if prepared.spec.kind.isAgent, !prepared.spec.isCloud, prepared.spec.asleep != true { started += 1 }
+            case .inTurn: inTurn.append(id)
+            case .asleep: asleep += 1
+            }
             await Self.betweenTerminals()
         }
         finishMovesCutOff()
         restoreMessages()
         restoration.isUnderWay = false
-        if selectedID == nil { select(sessions.first { !$0.isSumi }) }
+        if selectedID == nil { select(sessions.first { !$0.isSumi && !$0.spec.isSubagent }) }
         onStatusChange?()
+        if !inTurn.isEmpty || asleep > 0 {
+            EventLog.record("memory", "restored \(started) agents at once, \(inTurn.count) to start in turn, \(asleep) left asleep",
+                            fields: ["action": "restore", "started": started, "in_turn": inTurn.count, "asleep": asleep])
+            Task { await startInTurn(inTurn) }
+        }
         guard !held.isEmpty else { return }
         Task { await bringBackHeld(held, copies: copies, patience: patience) }
     }
@@ -201,18 +242,59 @@ extension SessionStore {
         return await SessionLaunchPreparation.prepare(spec, resume: true)
     }
 
-    private func bringBack(_ prepared: PreparedSessionLaunch) {
+    /// Wakes the agents still to start, the one the user looks at first, whenever fewer than
+    /// `RestoredStart.atOnce` are starting. Once memory is short, those left stay asleep.
+    func startInTurn(_ ids: [UUID], poll: Duration = .milliseconds(300)) async {
+        var line = ids
+        while true {
+            let waiting = sessions.filter { line.contains($0.id) && $0.isAsleep && $0.startsByItself }
+            guard !waiting.isEmpty else { return }
+            if memoryIsShort() { return leaveAsleep(waiting) }
+            let next = waiting.first { $0.id == selectedID } ?? waiting.min { (line.firstIndex(of: $0.id) ?? 0) < (line.firstIndex(of: $1.id) ?? 0) }
+            if let next, startingAgents < RestoredStart.atOnce {
+                line.removeAll { $0 == next.id }
+                wake(next)
+                await Self.betweenTerminals()
+            } else {
+                try? await Task.sleep(for: poll)
+            }
+        }
+    }
+
+    private var startingAgents: Int {
+        sessions.filter {
+            $0.kind.isAgent && !$0.spec.isCloud && $0.state == .starting && Date().timeIntervalSince($0.createdAt) < RestoredStart.startTakes
+        }.count
+    }
+
+    private func leaveAsleep(_ agents: [TerminalSession]) {
+        for session in agents {
+            session.objectWillChange.send()
+            session.startsByItself = false
+        }
+        EventLog.record("memory", "left \(agents.count) restored agents asleep: memory is short", fields: ["action": "restore", "asleep": agents.count])
+        persist()
+    }
+
+    private func bringBack(_ prepared: PreparedSessionLaunch, _ start: RestoredStart) {
+        var prepared = prepared
+        if start != .now { prepared.spec.asleep = true }
         let id = prepared.spec.id
         guard restoration.waiting[id] != nil else { return }
         let marks = restoration.marks.sessions[id.uuidString]
         // Before it exists again: a save in between would otherwise list it twice.
         restoration.arrived(id)
         let session = createRestored(prepared)
+        if start == .inTurn {
+            session.startsByItself = true
+            // Saved as asleep a moment ago, when it was made.
+            persist()
+        }
         marks?.apply(to: session)
         restoreTyped(session)
         if marks?.midTurn == true, Self.canBeInterrupted(session.spec) { interrupted.insert(id) }
         // The first one is what the user sees while the rest come; their own choice stands.
-        if selectedID == nil, !session.isSumi { select(session) }
+        if selectedID == nil, !session.isSumi, !session.spec.isSubagent { select(session) }
     }
 
     /// Sessions whose old copy outlived the sweep, SIGKILL included: rare, and starting them
@@ -227,7 +309,8 @@ extension SessionStore {
             for id in held where copies.blocking(id).isEmpty {
                 held.removeAll { $0 == id }
                 guard let spec = restoration.waiting[id] else { continue }
-                bringBack(await prepareRestore(spec))
+                let prepared = await prepareRestore(spec)
+                bringBack(prepared, .of(prepared.spec, isFirst: false, midTurn: true, started: 0, memoryIsShort: memoryIsShort(), sleepsWhenIdle: false))
                 if let session = sessions.first(where: { $0.id == id }) { rearmContinue(session) }
                 releaseHeldMessages(for: id)
                 onStatusChange?()
@@ -250,7 +333,7 @@ extension SessionStore {
 
     /// Lets the window draw and take input, and libghostty's IO thread open the terminal's pty:
     /// making the next surface would otherwise wait for that pty with the main thread held.
-    private static func betweenTerminals() async {
+    static func betweenTerminals() async {
         let deadline = Date().addingTimeInterval(SurfacePtys.settleTimeout)
         repeat { try? await Task.sleep(for: .milliseconds(2)) } while !SurfacePtys.hasSettled() && Date() < deadline
     }

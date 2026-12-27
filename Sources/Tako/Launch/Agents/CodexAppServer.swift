@@ -107,8 +107,9 @@ final class CodexAppServer {
         case threadStarted(String)
         /// A thread's status changed (a turn started or ended, an approval is waiting).
         case threadStatus(String)
-        /// The reply to one of Tako's requests.
-        case response(id: Int, succeeded: Bool)
+        /// The reply to one of Tako's requests. One to `thread/resume` says what the thread runs
+        /// on now.
+        case response(id: Int, succeeded: Bool, settings: Settings?)
         /// A file change item started, with the paths it touches.
         case fileChange(itemID: String, paths: [String])
         /// The account's usage windows. An update names only what changed; an answer names them all.
@@ -132,20 +133,15 @@ final class CodexAppServer {
         }
     }
 
-    /// The reply to `thread/resume` says what the thread runs on now.
-    static func settings(inResumeReply data: Data) -> Settings? {
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        return Settings(json?["result"] as? [String: Any], effortKey: "reasoningEffort")
-    }
-
-    static func parse(_ data: Data) -> Message {
+    nonisolated static func parse(_ data: Data) -> Message {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return .other }
         guard let method = json["method"] as? String else {
             if let snapshot = (json["result"] as? [String: Any])?["rateLimits"] as? [String: Any] {
                 return CodexUsage.limits(fromSnapshot: snapshot).map { Message.limits($0, isUpdate: false) } ?? .other
             }
             guard let id = json["id"] as? Int else { return .other }
-            return .response(id: id, succeeded: json["error"] == nil)
+            return .response(id: id, succeeded: json["error"] == nil,
+                             settings: Settings(json["result"] as? [String: Any], effortKey: "reasoningEffort"))
         }
         let params = json["params"] as? [String: Any] ?? [:]
         switch method {
@@ -190,7 +186,7 @@ final class CodexAppServer {
     }
 
     /// `/bin/zsh -lc 'touch x.txt'` → `touch x.txt`; anything else as it is.
-    static func unwrapShell(_ command: String) -> String {
+    nonisolated static func unwrapShell(_ command: String) -> String {
         for shell in ["/bin/zsh -lc '", "/bin/bash -lc '", "/bin/sh -lc '", "zsh -lc '", "bash -lc '"]
         where command.hasPrefix(shell) && command.hasSuffix("'") && command.count > shell.count {
             return String(command.dropFirst(shell.count).dropLast()).replacingOccurrences(of: #"'\''"#, with: "'")
@@ -212,6 +208,9 @@ final class CodexAppServer {
     var onClose: (() -> Void)?
 
     private let task: URLSessionWebSocketTask
+    /// Where this connection's packets are read. A turn sends several a second for each agent, and
+    /// most say nothing Tako uses, so the main thread never hears of those.
+    private let decoding = DispatchQueue(label: "dev.tako.codex-app-server", qos: .userInitiated, autoreleaseFrequency: .workItem)
     private var nextID = 1
     /// Threads whose events reach Tako, and those being asked for (by request id).
     private(set) var followed: Set<String> = []
@@ -275,26 +274,43 @@ final class CodexAppServer {
         task.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
     }
 
-    private func receive() {
-        task.receive { [weak self] result in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self, !self.closed else { return }
-                    switch result {
-                    case .success(.string(let text)): self.handle(Data(text.utf8))
-                    case .success(.data(let data)): self.handle(data)
-                    case .success: break
-                    case .failure: return self.close()
-                    }
-                    self.receive()
-                }
+    /// Asks for one packet. The next is asked for once this one is dealt with, so they stay in
+    /// order and a busy main thread holds the server back.
+    private nonisolated func receive() {
+        task.receive { [weak self, decoding] result in
+            decoding.async { [weak self] in self?.take(result) }
+        }
+    }
+
+    /// Runs on `decoding`. A closed connection's receive fails, so it ends on main like any other.
+    private nonisolated func take(_ result: Result<URLSessionWebSocketTask.Message, Error>) {
+        nonisolated(unsafe) let message = Self.message(in: result)
+        if case .other? = message { return receive() }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.closed else { return }
+                guard let message else { return self.close() }
+                self.apply(message)
+                self.receive()
             }
         }
     }
 
+    /// Nil once the connection has ended.
+    private nonisolated static func message(in result: Result<URLSessionWebSocketTask.Message, Error>) -> Message? {
+        switch result {
+        case .success(.string(let text)): return parse(Data(text.utf8))
+        case .success(.data(let data)): return parse(data)
+        case .success: return .other
+        case .failure: return nil
+        }
+    }
+
     /// Applies one message from the server.
-    func handle(_ data: Data) {
-        switch Self.parse(data) {
+    func handle(_ data: Data) { apply(Self.parse(data)) }
+
+    private func apply(_ message: Message) {
+        switch message {
         case .approval(var approval):
             guard followed.contains(approval.threadID) else { return }
             if approval.kind == .fileChange, approval.paths.isEmpty, let item = approval.itemID {
@@ -307,11 +323,11 @@ final class CodexAppServer {
             follow(thread)
         case .threadStatus(let thread):
             if known.contains(thread) { follow(thread) }
-        case .response(let id, let succeeded):
+        case .response(let id, let succeeded, let settings):
             guard let thread = resuming.removeValue(forKey: id) else { return }
             guard succeeded else { return }
             followed.insert(thread)
-            if let settings = Self.settings(inResumeReply: data) { onSettings?(settings) }
+            if let settings { onSettings?(settings) }
         case .fileChange(let itemID, let paths):
             fileChanges[itemID] = paths
             fileChangeOrder.removeAll { $0 == itemID }

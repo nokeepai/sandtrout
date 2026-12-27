@@ -37,10 +37,15 @@ final class CloudPorts {
 
     private var boxes: [String: Box] = [:]
     private let isReserved: @MainActor (UInt16) -> Bool
+    private let isFree: (UInt16) -> Bool
+    private let isShared: (UInt16) -> Bool
     private let run: Run
 
-    init(isReserved: @escaping @MainActor (UInt16) -> Bool = { _ in false }, run: @escaping Run) {
+    init(isReserved: @escaping @MainActor (UInt16) -> Bool = { _ in false }, isFree: @escaping (UInt16) -> Bool = LocalPorts.isFree,
+         isShared: @escaping (UInt16) -> Bool = LocalPorts.isShared, run: @escaping Run) {
         self.isReserved = isReserved
+        self.isFree = isFree
+        self.isShared = isShared
         self.run = run
     }
 
@@ -102,7 +107,7 @@ final class CloudPorts {
     }
 
     private func forwarder(for id: String, _ numbers: PortForwarder.Numbers = .likeTheBox) -> PortForwarder {
-        PortForwarder(numbers: numbers, isReserved: isReserved, run: { [run] in await run(id, $0, $1) }, changed: { [weak self] in self?.show(id) })
+        PortForwarder(numbers: numbers, isFree: isFree, isShared: isShared, isReserved: isReserved, run: { [run] in await run(id, $0, $1) }, changed: { [weak self] in self?.show(id) })
     }
 
     private func show(_ id: String) {

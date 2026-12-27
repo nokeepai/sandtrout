@@ -190,13 +190,16 @@ final class RuntimeHygieneTests: XCTestCase {
     func testComponentPruneKeepsLoginsAndCookies() throws {
         let profile = try tempDir()
         let fm = FileManager.default
-        for dir in ["component_crx_cache/abc", "Default/Network", "Default/Local Storage"] {
+        for dir in ["component_crx_cache/abc", "WasmTtsEngine/1", "OnDeviceHeadSuggestModel/1", "WidevineCdm/1", "Default/Network", "Default/Local Storage"] {
             try fm.createDirectory(at: profile.appendingPathComponent(dir), withIntermediateDirectories: true)
         }
         try Data("c".utf8).write(to: profile.appendingPathComponent("Default/Network/Cookies"))
         try Data("l".utf8).write(to: profile.appendingPathComponent("Default/Login Data"))
         AgentBrowser.pruneComponentDownloads(in: profile)
-        XCTAssertFalse(fm.fileExists(atPath: profile.appendingPathComponent("component_crx_cache").path))
+        for gone in ["component_crx_cache", "WasmTtsEngine", "OnDeviceHeadSuggestModel"] {
+            XCTAssertFalse(fm.fileExists(atPath: profile.appendingPathComponent(gone).path), gone)
+        }
+        XCTAssertTrue(fm.fileExists(atPath: profile.appendingPathComponent("WidevineCdm/1").path))
         XCTAssertTrue(fm.fileExists(atPath: profile.appendingPathComponent("Default/Network/Cookies").path))
         XCTAssertTrue(fm.fileExists(atPath: profile.appendingPathComponent("Default/Login Data").path))
         XCTAssertTrue(fm.fileExists(atPath: profile.appendingPathComponent("Default/Local Storage").path))

@@ -17,6 +17,7 @@ struct AgentToolsState {
     var questions: [String: HeldQuestion] = [:]
     /// Takes the question last put on screen down again; set by the window that shows it.
     var dismissQuestion: (() -> Void)?
+    var localHelpers = LocalHelperGrants()
     /// Numbers the user sets in a question on screen, by its key, and those of the one being asked now.
     var swarmOffers: [String: SwarmOffer] = [:]
     var swarmBeingAsked: SwarmOffer?
@@ -37,9 +38,10 @@ struct AgentWait {
     let target: UUID
     let caller: UUID?
     let goal: Goal
-    let regex: NSRegularExpression?
-    /// Output waits: the target's output when it was last checked.
-    var seen: [String]
+    /// Output waits only.
+    let watch: OutputWatch?
+    /// The target exited and its last output is being searched: that look ends the wait, not a close.
+    var onLastLook = false
     /// Set for one target of a wait on several (SessionStore+WaitGroup), which counts once.
     var group: WaitGroup? = nil
     let reply: ControlServer.Reply
@@ -48,8 +50,8 @@ struct AgentWait {
 extension SessionStore {
     static let waitCapPerCaller = 8
     static let outputPollInterval: TimeInterval = 1
-    /// Time one check of an output wait may spend matching: it runs on the main thread, beside the
-    /// session state that ends the wait, so a slow pattern ends the wait instead.
+    /// Time one check of an output wait may spend matching. Every output wait shares one background
+    /// queue, so a slow pattern ends its wait instead of delaying the others.
     static let outputMatchBudget: TimeInterval = 0.05
     static let notifyInterval: TimeInterval = 30
     /// How much of a terminal an output wait looks back over on each tick.
@@ -92,8 +94,8 @@ extension SessionStore {
     func registerWait(on target: TerminalSession, caller: UUID?, goal: AgentWait.Goal, regex: NSRegularExpression?,
                       group: WaitGroup?, reply: @escaping ControlServer.Reply) -> UUID {
         let id = UUID()
-        let seen = goal == .output ? LogTail.lines(recentOutput(of: target, lines: Self.outputWindow)) : []
-        agentTools.waits[id] = AgentWait(target: target.id, caller: caller, goal: goal, regex: regex, seen: seen, group: group, reply: reply)
+        let watch = goal == .output ? regex.map { OutputWatch(regex: $0, output: recentOutput(of: target, lines: Self.outputWindow)) } : nil
+        agentTools.waits[id] = AgentWait(target: target.id, caller: caller, goal: goal, watch: watch, group: group, reply: reply)
         if goal == .output { ensureOutputPoll() }
         return id
     }
@@ -157,21 +159,19 @@ extension SessionStore {
 
     /// A session's state moved: answer the waits it satisfies. Its claims end when it exits.
     func agentToolsStateChanged(_ session: TerminalSession) {
-        for (id, wait) in agentTools.waits where wait.target == session.id {
-            if wait.goal == .output {
-                checkOutputWait(id)
-                guard agentTools.waits[id] != nil, case .exited = session.state else { continue }
-                finishWait(id, "@\(session.label) exited (\(session.state.detail ?? "")) without printing a match")
-            } else if let outcome = waitOutcome(session, goal: wait.goal, caller: wait.caller) {
+        checkOutputWaits(on: session)
+        for (id, wait) in agentTools.waits where wait.target == session.id && wait.goal != .output {
+            if let outcome = waitOutcome(session, goal: wait.goal, caller: wait.caller) {
                 finishWait(id, outcome)
             }
         }
         if case .exited = session.state { releaseAllClaims(of: session) }
     }
 
-    /// A closed session ends the waits on it, and the waits it held; its claims go too.
+    /// A closed session ends the waits on it, and the waits it held; its claims go too. A terminal
+    /// closes right after its shell exits, so a wait on that last output still gets its answer.
     func agentToolsSessionClosed(_ session: TerminalSession) {
-        for (id, wait) in agentTools.waits where wait.target == session.id || wait.caller == session.id {
+        for (id, wait) in agentTools.waits where wait.caller == session.id || (wait.target == session.id && !wait.onLastLook) {
             finishWait(id, "@\(session.label) was closed")
         }
         releaseAllClaims(of: session)
@@ -206,30 +206,50 @@ extension SessionStore {
     }
 
     func pollOutputWaits() {
-        let ids = agentTools.waits.filter { $0.value.goal == .output }.map(\.key)
-        for id in ids { checkOutputWait(id) }
-        if !agentTools.waits.values.contains(where: { $0.goal == .output }) {
-            agentTools.outputPoll?.invalidate()
-            agentTools.outputPoll = nil
+        let targets = Set(agentTools.waits.values.filter { $0.goal == .output }.map(\.target))
+        for session in sessions where targets.contains(session.id) { checkOutputWaits(on: session) }
+        stopIdleOutputPoll()
+    }
+
+    private func stopIdleOutputPoll() {
+        guard !agentTools.waits.values.contains(where: { $0.goal == .output }) else { return }
+        agentTools.outputPoll?.invalidate()
+        agentTools.outputPoll = nil
+    }
+
+    /// One read of the terminal for every output wait on it; the rest happens off the main thread.
+    /// Once it has exited nothing more will print, so that look is the last.
+    private func checkOutputWaits(on session: TerminalSession) {
+        let watches = agentTools.waits.compactMap { id, wait in
+            wait.target == session.id && !wait.onLastLook ? wait.watch.map { (id: id, watch: $0) } : nil
+        }
+        guard !watches.isEmpty else { return }
+        var ending: String?
+        if case .exited = session.state {
+            ending = "@\(session.label) exited (\(session.state.detail ?? "")) without printing a match"
+            for (id, _) in watches { agentTools.waits[id]?.onLastLook = true }
+        }
+        let output = recentOutput(of: session, lines: Self.outputWindow)
+        let label = session.label, budget = Self.outputMatchBudget
+        OutputWatch.queue.async { [weak self, ending] in
+            let lines = LogTail.lines(output)
+            let looks = watches.map { (id: $0.id, look: $0.watch.look(at: lines, budget: budget)) }
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.outputLooked(looks, label: label, ending: ending) }
+            }
         }
     }
 
-    /// Matches the lines printed since the wait last looked. When none of those are left, more
-    /// printed than the window holds: every line in it is new.
-    private func checkOutputWait(_ id: UUID) {
-        guard let wait = agentTools.waits[id], let regex = wait.regex,
-              let target = sessions.first(where: { $0.id == wait.target }) else { return }
-        let lines = LogTail.lines(recentOutput(of: target, lines: Self.outputWindow))
-        let fresh = Array(lines[(LogTail.firstNew(in: lines, after: wait.seen) ?? 0)...])
-        do {
-            if let hit = try LogTail.matching(regex, in: fresh, budget: Self.outputMatchBudget).first {
-                return finishWait(id, "@\(target.label) printed: \(hit.trimmingCharacters(in: .whitespaces))")
+    /// Answers the waits a look ended. One that ended meanwhile (timeout, close) is no longer there.
+    private func outputLooked(_ looks: [(id: UUID, look: OutputWatch.Look)], label: String, ending: String?) {
+        for (id, look) in looks {
+            switch look {
+            case .found(let line): finishWait(id, "@\(label) printed: \(line)")
+            case .tooSlow: agentTools.waits.removeValue(forKey: id)?.reply(.failure(PatternTooSlow.advice))
+            case .nothing: if let ending { finishWait(id, ending) }
             }
-        } catch {
-            agentTools.waits.removeValue(forKey: id)?.reply(.failure(PatternTooSlow.advice))
-            return
         }
-        agentTools.waits[id]?.seen = lines
+        stopIdleOutputPoll()
     }
 
     // MARK: - Team board
@@ -397,7 +417,7 @@ extension SessionStore {
         if !userIsLooking(at: session) { session.unread = true }
         let banner = notifiesUser
             ? notifier.post(session: session, title: "@\(session.label)", body: text, foreground: true, kind: .note, now: now) : .cardOnly
-        onStatusChange?()
+        if !session.spec.isSubagent { onStatusChange?() }
         return .success(banner.report)
     }
 }

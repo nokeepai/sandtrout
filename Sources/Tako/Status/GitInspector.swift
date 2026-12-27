@@ -182,12 +182,15 @@ struct GitResult {
     /// Nil when it was stopped, or never started.
     var exitCode: Int32?
     var timedOut = false
+    /// It printed more than the caller's limit, and was stopped.
+    var wroteTooMuch = false
 
-    var succeeded: Bool { exitCode == 0 && !timedOut }
+    var succeeded: Bool { exitCode == 0 && !timedOut && !wroteTooMuch }
 
     /// Why it failed, in git's own words.
     var reason: String {
         if timedOut { return "git took too long and was stopped" }
+        if wroteTooMuch { return "git printed more than Tako reads at once" }
         return Self.lastLines(errors) ?? Self.lastLines(output) ?? "git failed without saying why"
     }
 
@@ -219,8 +222,8 @@ struct GitResult {
 /// agent-controlled repos and must not execute their config. It takes no optional locks, so
 /// polling never blocks the agents' own git, and runs at utility priority on a background queue,
 /// so polling never slows them either. Where a person is waiting (the caller's own priority says
-/// so) it runs at normal priority.
-func gitResult(_ arguments: [String], timeout: TimeInterval = 15, environment extra: [String: String] = [:]) -> GitResult {
+/// so) it runs at normal priority. Past `limit` bytes it is stopped, and `output` is the start.
+func gitResult(_ arguments: [String], timeout: TimeInterval = 15, environment extra: [String: String] = [:], limit: Int? = nil) -> GitResult {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: GitBinary.path)
     process.arguments = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"] + arguments
@@ -232,11 +235,14 @@ func gitResult(_ arguments: [String], timeout: TimeInterval = 15, environment ex
     environment.merge(extra) { _, new in new }
     process.environment = environment
     let result: ChildProcess.Result
-    do { result = try ChildProcess.run(process, capturesErrors: true, timeout: timeout) } catch {
+    do { result = try ChildProcess.run(process, capturesErrors: true, timeout: timeout, limit: limit) } catch {
         return GitResult(errors: "couldn't start git: \(error.localizedDescription)")
     }
-    return GitResult(output: String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
-                     errors: String(decoding: result.errors, as: UTF8.self), exitCode: result.exitCode, timedOut: result.timedOut)
+    let output = String(decoding: result.output, as: UTF8.self)
+    // Records that end in NUL are exact: a file's name can start with a space.
+    return GitResult(output: arguments.contains("-z") ? output : output.trimmingCharacters(in: .whitespacesAndNewlines),
+                     errors: String(decoding: result.errors, as: UTF8.self), exitCode: result.exitCode, timedOut: result.timedOut,
+                     wroteTooMuch: result.wroteTooMuch)
 }
 
 /// `gitResult`'s output, or nil when git failed or took longer than 15 s.

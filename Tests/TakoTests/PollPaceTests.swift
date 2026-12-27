@@ -18,23 +18,38 @@ final class PollPaceTests: XCTestCase {
         XCTAssertEqual(interval(pending: true, saving: true), 5)
     }
 
+    func testOrphansAreFoundByTheTerminalTheyStillHold() {
+        func entry(_ pid: pid_t, parent: pid_t, tty: dev_t) -> ProcessInspector.ProcessEntry {
+            .init(pid: pid, ppid: parent, name: "sleep", startSeconds: 0, start: 0, tty: tty)
+        }
+        let index = OrphanIndex([entry(10, parent: 1, tty: 5), entry(11, parent: 1, tty: 6), entry(12, parent: 1, tty: 5),
+                                 entry(13, parent: 9, tty: 5), entry(14, parent: 1, tty: -1)])
+        XCTAssertEqual(index.holding([5]).map(\.pid), [10, 12], "a process whose parent runs is no orphan")
+        XCTAssertEqual(Set(index.holding([5, 6]).map(\.pid)), [10, 11, 12])
+        XCTAssertTrue(index.holding([7]).isEmpty)
+        XCTAssertTrue(index.holding([]).isEmpty)
+    }
+
     /// Counting polls made "once a minute" 12 minutes while hidden on battery.
     func testDiffNumbersGoByTheClockWhateverThePollsPace() {
-        func turns(every poll: TimeInterval) -> (active: [TimeInterval], every: [TimeInterval]) {
+        func turns(every poll: TimeInterval) -> (shown: [TimeInterval], active: [TimeInterval], every: [TimeInterval]) {
             var pace = DiffPace()
-            var active: [TimeInterval] = [], every: [TimeInterval] = []
+            var shown: [TimeInterval] = [], active: [TimeInterval] = [], every: [TimeInterval] = []
             for now in stride(from: 0, through: 240, by: poll) {
                 switch pace.next(at: now) {
+                case .shownAgents?: shown.append(now)
                 case .activeAgents?: active.append(now)
                 case .everyAgent?: every.append(now)
                 case nil: break
                 }
             }
-            return (active, every)
+            return (shown, active, every)
         }
-        XCTAssertEqual(turns(every: 2.5).active.prefix(6), [10, 20, 30, 40, 50, 70])
+        XCTAssertEqual(turns(every: 2.5).shown.prefix(4), [10, 30, 50, 70])
+        XCTAssertEqual(turns(every: 2.5).active.prefix(4), [20, 40, 80, 100])
         XCTAssertEqual(turns(every: 2.5).every, [60, 120, 180, 240])
-        XCTAssertEqual(turns(every: 15).active.prefix(4), [15, 30, 45, 75])
+        XCTAssertEqual(turns(every: 15).shown.prefix(3), [15, 45, 75])
+        XCTAssertEqual(turns(every: 15).active.prefix(2), [30, 90])
         XCTAssertEqual(turns(every: 15).every, [60, 120, 180, 240])
         XCTAssertEqual(turns(every: 30).active, [30, 90, 150, 210])
         XCTAssertEqual(turns(every: 30).every, [60, 120, 180, 240])

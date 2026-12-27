@@ -35,27 +35,34 @@ extension ControlHandler {
     // MARK: - read_terminal
 
     /// More than this is rarely read and always paid for.
-    static let readLimit = 12_000
+    nonisolated static let readLimit = 12_000
 
     /// Another terminal for an agent: its state first, then what it shows, without the lines that
     /// would only repeat.
-    func readForAgent(_ target: TerminalSession, _ request: ControlRequest) -> ControlResponse {
+    func readForAgent(_ target: TerminalSession, _ request: ControlRequest, reply: @escaping ControlServer.Reply) {
         let state = store.describeForWait(target)
         if request.flag == true {
             switch lastAnswer(of: target) {
-            case .success(let answer): return .success(text: state + "\n\n" + Self.tail(answer, more: "read_terminal without last_reply shows its screen"))
-            case .failure(let refusal): return refusal
+            case .success(let answer):
+                return reply(.success(text: state + "\n\n" + Self.tail(answer, more: "read_terminal without last_reply shows its screen")))
+            case .failure(let refusal): return reply(refusal)
             }
         }
         // A question it's blocked on has to be read whole.
         let asked = max(1, min(request.lines ?? 40, 2000)), lines = target.state.needsAttention ? max(asked, 80) : asked
-        let raw = target.asleepScreen.map { $0.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines).joined(separator: "\n") }
-            ?? target.surface.readText(lastLines: lines)
-        let screen = LogTail.lines(raw).map(Self.shortRule).joined(separator: "\n")
-        let earlier = AgentTranscript.beyondScreen(conversation(of: target, screen: raw, lines: lines), screen: screen)
+        let raw = shown(target, lines: lines)
+        answerRead(conversationSource(of: target), reply: reply) { source in
+            state + "\n" + Self.reading(raw, lines: lines, source: source)
+        }
+    }
+
+    /// What a terminal shows, below the part of its conversation that has scrolled out of it.
+    nonisolated private static func reading(_ raw: String, lines: Int, source: ConversationSource?) -> String {
+        let screen = LogTail.lines(raw).map(shortRule).joined(separator: "\n")
+        let earlier = AgentTranscript.beyondScreen(source?.conversation(beside: raw, lines: lines) ?? [], screen: screen)
         let text = AgentTranscript.compose(conversation: earlier, screen: screen, lines: lines)
-        guard !text.isEmpty else { return .success(text: state + "\n(nothing on screen)") }
-        return .success(text: state + "\n" + Self.tail(text, more: "last_reply gives only an agent's answer, server_logs filters a server's output"))
+        guard !text.isEmpty else { return "(nothing on screen)" }
+        return tail(text, more: "last_reply gives only an agent's answer, server_logs filters a server's output")
     }
 
     private func lastAnswer(of target: TerminalSession) -> Checked<String> {
@@ -69,7 +76,7 @@ extension ControlHandler {
     }
 
     /// The end of `text` when it is over the limit, from a line's start.
-    static func tail(_ text: String, limit: Int = readLimit, more: String) -> String {
+    nonisolated static func tail(_ text: String, limit: Int = readLimit, more: String) -> String {
         guard text.count > limit else { return text }
         let end = text.suffix(limit)
         let whole = end.firstIndex(of: "\n").map { end[end.index(after: $0)...] } ?? end
@@ -77,7 +84,7 @@ extension ControlHandler {
     }
 
     /// A line drawn across the screen says as much in four characters.
-    static func shortRule(_ line: String) -> String {
+    nonisolated static func shortRule(_ line: String) -> String {
         let text = line.trimmingCharacters(in: .whitespaces)
         guard text.count > 8, let first = text.first, "─━═-=_".contains(first), text.allSatisfy({ $0 == first }) else { return line }
         return String(repeating: first, count: 4)
@@ -246,8 +253,8 @@ extension ControlHandler {
     static let logWindow = 2000
     static let grepBudget: TimeInterval = 1
 
-    /// The agent's own pattern is searched for off the main thread, for a limited time, so no
-    /// pattern can hold up the app.
+    /// Errors and the agent's own pattern are searched for off the main thread, the pattern for a
+    /// limited time, so no pattern can hold up the app.
     func logs(_ request: ControlRequest, reply: @escaping ControlServer.Reply) {
         let target: TerminalSession
         switch readable(request.target) {
@@ -264,18 +271,19 @@ extension ControlHandler {
                 found.notes.append("(cursor not found: the output was cleared or moved past it, or Tako restarted; showing everything kept)")
             }
         }
-        if request.flag == true {
-            found.isFiltered = true
-            found.lines = LogTail.errors(found.lines)
-        }
+        let errorsOnly = request.flag == true
         let state = "@\(target.label) is \(target.state.key)" + (target.state.detail.map { " (\($0))" } ?? "")
         found.footer = "── \(state) · cursor \(store.agentTools.logMarks.add(all, of: target.id)) (pass as since for newer lines) ──"
-        guard let grep = request.pattern, let regex = LogTail.regex(grep) else { return reply(.success(text: found.text)) }
+        let regex = request.pattern.flatMap(LogTail.regex)
+        guard errorsOnly || regex != nil else { return reply(.success(text: found.text)) }
         found.isFiltered = true
-        if LogTail.isPlainText(grep) { found.notes.append("(grep isn't a valid regular expression, so it was searched for as plain text)") }
+        if let grep = request.pattern, regex != nil, LogTail.isPlainText(grep) { found.notes.append("(grep isn't a valid regular expression, so it was searched for as plain text)") }
         DispatchQueue.global(qos: .userInitiated).async { [found] in
             var found = found
-            do { found.lines = try LogTail.matching(regex, in: found.lines, budget: Self.grepBudget) } catch {
+            if errorsOnly { found.lines = LogTail.errors(found.lines) }
+            do {
+                if let regex { found.lines = try LogTail.matching(regex, in: found.lines, budget: Self.grepBudget) }
+            } catch {
                 return reply(.failure(PatternTooSlow.advice))
             }
             reply(.success(text: found.text))

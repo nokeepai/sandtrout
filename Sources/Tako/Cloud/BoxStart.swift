@@ -14,7 +14,8 @@ struct StartAbandoned: Error, CustomStringConvertible {
 ///              ├── files to carry (sending) ──────────┴── the agent's setup ──┐
 ///              └── ssh key ── config ── link ─────────────────────────────────┴── attach
 ///
-/// On a box that has its clone, the agent's setup is all there is.
+/// On a box that has its clone, the agent's setup is all there is. One that comes back without its
+/// memory gets its own part first again, which then fetches beside the files to carry.
 ///
 /// Knows nothing of panes or windows: `CloudSessions` hands it what to do beside the box's own
 /// steps, and tests hand it stand-ins.
@@ -89,12 +90,14 @@ struct BoxStart: Sendable {
         let carried = Task { await clock.time(.files) { await request.carry(box) } }
         let known = await boxes.record(for: project)?.bootstrapVersion == BoxBootstrap.version
         // The clone may take minutes, and so may this Mac's part: neither waits for the other.
-        let ahead = known ? nil : Task { try await prepareBox(request, box: box.id, signIns: signIns) }
-        async let first = attempt(request, box: box, signIns: signIns, carried: carried, ahead: ahead, home: Self.home)
+        let cold = await boxes.coldStarts(of: box.id)
+        let isReady = await gate.isReady(box: box.id, stamp: Self.stamp(home: Self.home, cold: cold))
+        let ahead = known && (cold == 0 || isReady) ? nil : Task { try await prepareBox(request, box: box.id, signIns: signIns, isSetUp: known, cold: cold) }
+        async let first = attempt(request, box: box, signIns: signIns, carried: carried, ahead: ahead, home: Self.home, cold: cold)
         let endpoint = try await reached
         let home = "/home/\(endpoint.user)"
         var setup = await first
-        if home != Self.home { setup = await attempt(request, box: box, signIns: signIns, carried: carried, ahead: nil, home: home) }
+        if home != Self.home { setup = await attempt(request, box: box, signIns: signIns, carried: carried, ahead: nil, home: home, cold: cold) }
         let output = try setup.get()
         clock.setUp(output)
         for note in BoxBootstrap.notes(in: output) { request.tell(.note(note)) }
@@ -108,12 +111,17 @@ struct BoxStart: Sendable {
         guard await request.isWanted() else { throw StartAbandoned() }
     }
 
+    private static func files(home: String) -> [RemoteAgentConfig.File] { RemoteAgentConfig(port: ControlLink.boxPort, home: home).files() }
+
+    /// For the gate: the setup's files, and which of the box's memories they were noted in.
+    private static func stamp(home: String, cold: Int) -> String { BoxBootstrap.stamp(files(home: home)) + (cold == 0 ? "" : "-\(cold)") }
+
     /// What a new box needs whoever goes on it, the clone above all. Returns what it printed: empty
     /// when another agent had it done.
-    private func prepareBox(_ request: Request, box: String, signIns: Task<SignIns, Never>) async throws -> String {
+    private func prepareBox(_ request: Request, box: String, signIns: Task<SignIns, Never>, isSetUp: Bool, cold: Int) async throws -> String {
         // The clone needs GitHub's sign-in. The agent's own goes with its setup, after the last check.
         let secrets = await signIns.value.secrets.filter { $0.key == "GH_TOKEN" }
-        let files = RemoteAgentConfig(port: ControlLink.boxPort, home: Self.home).files()
+        let files = Self.files(home: Self.home)
         var plan = request.plan
         plan.replace = nil
         let env = BoxBootstrap.environment(for: plan, secrets: secrets, home: Self.home)
@@ -121,9 +129,9 @@ struct BoxStart: Sendable {
         let result: Result<BoxCommandResult?, Error>
         do {
             result = .success(try await request.clock.time(.setup) {
-                try await gate.ahead(box: box, stamp: BoxBootstrap.stamp(files)) {
+                try await gate.ahead(box: box, stamp: Self.stamp(home: Self.home, cold: cold)) {
                     try await check(request)
-                    return try await self.setup(request, box: box).answer(BoxBootstrap.script(files: files, boxOnly: true), env: env, stdin: "", isSetUp: false)
+                    return try await self.setup(request, box: box).answer(BoxBootstrap.script(files: files, boxOnly: true), env: env, stdin: "", isSetUp: isSetUp)
                 }
             })
         } catch { result = .failure(error) }
@@ -133,7 +141,7 @@ struct BoxStart: Sendable {
     }
 
     private func attempt(_ request: Request, box: BoxInfo, signIns: Task<SignIns, Never>, carried: Task<[String: String], Never>,
-                         ahead: Task<String, Error>?, home: String) async -> Result<String, Error> {
+                         ahead: Task<String, Error>?, home: String, cold: Int) async -> Result<String, Error> {
         let signIns = await signIns.value
         let before: String
         // One that failed has failed for this agent too, whatever this Mac is still reading.
@@ -142,7 +150,7 @@ struct BoxStart: Sendable {
         request.tell(.step("Setting up the agent on the box"))
         await request.busy(true)
         let result = await request.clock.time(.setup) { () -> Result<String, Error> in
-            do { return .success(before + (try await setUp(request, box: box.id, signIns: signIns, carried: carried, home: home))) } catch { return .failure(error) }
+            do { return .success(before + (try await setUp(request, box: box.id, signIns: signIns, carried: carried, home: home, cold: cold))) } catch { return .failure(error) }
         }
         await request.busy(false)
         return result
@@ -155,12 +163,12 @@ struct BoxStart: Sendable {
 
     /// This agent's worktree and tmux session, in one command; and the box's own part, should it
     /// have lost it.
-    private func setUp(_ request: Request, box: String, signIns: SignIns, carried: [String: String], home: String) async throws -> String {
+    private func setUp(_ request: Request, box: String, signIns: SignIns, carried: [String: String], home: String, cold: Int) async throws -> String {
         if carried["TAKO_ENV_FAILED"] != nil { throw BoxError.command("the approved env files could not be sent. Try again") }
         let plan = request.plan, project = plan.project
         let record = await boxes.record(for: project)
         let known = record?.bootstrapVersion == BoxBootstrap.version
-        let files = RemoteAgentConfig(port: ControlLink.boxPort, home: home).files()
+        let files = Self.files(home: home)
         // Made anew for each script: the wait for another agent's setup may have been long.
         let env = { @Sendable () async throws -> [String: String] in
             try await check(request)
@@ -175,7 +183,8 @@ struct BoxStart: Sendable {
         own.onStep = { request.tell(.step($0)) }
         let light = own
         let result = try await gate.run(
-            box: box, stamp: BoxBootstrap.stamp(files), known: known,
+            // The light script can't succeed on a box whose memory is known to be gone.
+            box: box, stamp: Self.stamp(home: home, cold: cold), known: known && cold == 0,
             light: { try await light.answer(BoxBootstrap.script(files: files, light: true), env: try await env(), stdin: launcher, isSetUp: true) },
             full: { try await setup.answer(BoxBootstrap.script(files: files), env: try await env(), stdin: launcher, isSetUp: known) })
         let output = try BoxSetup.checked(result).stdout

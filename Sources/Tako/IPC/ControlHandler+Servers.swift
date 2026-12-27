@@ -99,7 +99,7 @@ extension ControlHandler {
         let cores = ProcessInfo.processInfo.activeProcessorCount
         let measured = getloadavg(&load, 1) == 1 ? String(format: ", load %.0f on %d cores", load[0], cores) : ""
         let waiting = jobs.waiting > 0 ? ", \(jobs.waiting) waiting" : ""
-        return "This Mac: memory pressure \(MemoryPressure.current().rawValue)\(measured), heavy jobs \(jobs.running) of \(jobs.slots)\(waiting)."
+        return "This Mac: memory pressure \(max(MemoryPressure.current(), steward.gauge.level).rawValue)\(measured), heavy jobs \(jobs.running) of \(jobs.slots)\(waiting)."
     }
 }
 

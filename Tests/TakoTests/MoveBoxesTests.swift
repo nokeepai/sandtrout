@@ -45,7 +45,7 @@ final class MoveBoxesTests: XCTestCase {
             await refused(scene, "No box was started for it")
             XCTAssertFalse(isShared)
             XCTAssertEqual(scene.boat.count("create"), 0)
-            XCTAssertFalse(scene.agent.shown.contains("Packing its work and conversation"))
+            XCTAssertFalse(scene.agent.shown.contains("Packing work and conversation"))
             XCTAssertEqual(Set(scene.agent.did), ["save"])
         }
         XCTAssertEqual(answers, [true], "nobody there is no question")
@@ -141,7 +141,9 @@ final class MoveBoxesTests: XCTestCase {
         _ = try await scene.move()
         let shown = scene.agent.shown
         let wait = try XCTUnwrap(shown.firstIndex(of: "boat allows 25 starts an hour; next try in 40 s"), "\(shown)")
-        XCTAssertTrue(shown[wait...].contains("Sending its work and conversation"), "and then goes on")
+        // Its files go first, then its conversation.
+        let files = try XCTUnwrap(shown[wait...].firstIndex(of: "Syncing project files and approved settings"), "and then goes on: \(shown)")
+        XCTAssertTrue(shown[files...].contains("Sending conversation and staged changes"), "\(shown)")
         XCTAssertEqual(scene.boat.count("create"), 2)
     }
 

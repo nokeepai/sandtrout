@@ -45,6 +45,7 @@ struct HelperStart {
     var whereTo: HelperPlace?
     /// How many the agent says its task needs in all.
     var helpers: Int?
+    var localTerms: LocalHelperTerms?
 
     var isFromBox: Bool { parent.spec.isCloud }
 }
@@ -55,21 +56,17 @@ extension SessionStore {
     /// Agents a running box takes in Phone Mode without anyone's yes: nobody is there to give it.
     static let unaskedOnBox = 5
 
-    /// An agent asks for a helper. On this Mac that is asked about one by one, as before. In the
-    /// cloud one yes covers the whole task, up to the numbers the user sets, and `start` gets the
-    /// permit it falls under.
+    /// A local yes never pays for a box.
     func askToStartHelper(_ ask: HelperStart, reply: @escaping @MainActor (ControlResponse) -> Void,
                           start: @escaping @MainActor (StartPermit, @escaping (ControlResponse) -> Void) -> Void) {
         let start = sayingWhatStays(ask, start)
         if ask.whereTo == .mac {
             guard !ask.isFromBox else { return reply(.failure("agents on a cloud box start no helpers on the user's Mac")) }
-            return askUser(ask.title, ask.place + " · on this Mac\n\n" + ask.task, key: ask.key, call: ask.call,
-                           declined: "the user declined to start that agent", reply: reply) { start(.local, $0) }
+            return askForLocalHelpers(ask, reply: reply, start: start)
         }
         CloudStart.look(ask.folder, asked: ask.whereTo == .cloud || ask.isFromBox) { [self] cloud in
             guard let cloud else {
-                return askToStartAgent(ask.title, place: ask.place, task: ask.task, folder: ask.folder, key: ask.key, call: ask.call,
-                                       reply: reply, start: start)
+                return askForLocalHelpers(ask, reply: reply, start: start)
             }
             startInCloud(ask, cloud, reply: reply, start: start)
         }

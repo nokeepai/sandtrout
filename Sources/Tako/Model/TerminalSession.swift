@@ -38,7 +38,13 @@ final class TerminalSession: ObservableObject, Identifiable {
     var portsSeen = PortsSeen()
     @Published var foregroundProcess: String?
     /// Background shells under the agent CLI, from the last process snapshot (see `canSleep`).
-    var backgroundShells = 0
+    var backgroundShells = 0 {
+        didSet {
+            guard spec.isSubagent, (oldValue == 0) != (backgroundShells == 0) else { return }
+            objectWillChange.send()
+            if backgroundShells == 0 { store?.scheduleHelperSleep(self) }
+        }
+    }
     /// Scripts running in a shell or server terminal, from the last process snapshot.
     var nestedShells = 0
     /// The agent CLI someone started by hand in this shell ("agy"), from the last process snapshot.
@@ -153,6 +159,8 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// The agent CLI quit to free its memory; its screen stays and its conversation resumes on
     /// the next message or keystroke. Status events are ignored meanwhile.
     @Published private(set) var isAsleep = false
+    /// Asleep only because agents start a few at a time after a restart: it wakes in its turn.
+    var startsByItself = false
     /// Relaunched from sleep and not yet at its prompt; keystrokes wait in `wakeDraft`.
     @Published private(set) var isWaking = false
     /// What the user typed while it slept or woke, put in the agent's prompt once it is ready.
@@ -233,8 +241,15 @@ final class TerminalSession: ObservableObject, Identifiable {
         self.isSumi = spec.sumi == true
         self.isChromeHelper = spec.chromeHelperFor != nil
         self.spec = spec
-        self.surface = TerminalSessionFactory.makeSurface(spec: spec)
+        // Restored asleep: no terminal until something needs one.
+        let sleeper = TerminalSession.startsWithoutTerminal(spec) ? SleeperSurface(frame: SleeperSurface.startFrame) : nil
+        self.surface = (sleeper as (any SessionSurface)?) ?? TerminalSessionFactory.makeSurface(spec: spec)
         self.surface.events = self
+        sleeper?.open = { [weak self] in
+            guard let self else { return nil }
+            self.ensureTerminal()
+            return self.hasTerminal ? self.surface : nil
+        }
         guardTyping()
         self.summary = spec.summary.flatMap { $0.hasPrefix("~") || $0.count < 3 ? nil : $0 }
         if !spec.kind.isAgent { state = .running }
@@ -243,13 +258,40 @@ final class TerminalSession: ObservableObject, Identifiable {
             self.spec.agentSessionId = UUID().uuidString.lowercased()
         }
         if spec.asleep == true, spec.kind.isAgent {
-            // Restored asleep: a plain shell until something wakes it.
+            // Restored asleep: at most a plain shell until something wakes it.
             isAsleep = true
             state = .idle
         } else {
             scheduleInitialInput(resume: resume, task: task)
         }
         bindBrowser()
+    }
+
+    /// A cloud agent's pane is what reaches its box, and Sumi has a panel of its own.
+    private static func startsWithoutTerminal(_ spec: LaunchSpec) -> Bool {
+        spec.asleep == true && spec.kind.isAgent && !spec.isCloud && spec.sumi != true
+    }
+
+    /// False for an agent restored asleep that nothing has needed a terminal of yet.
+    var hasTerminal: Bool { !(surface is SleeperSurface) }
+
+    /// Gives an agent restored asleep its terminal, in the stand-in's place, size and focus.
+    /// Does nothing when it has one.
+    func ensureTerminal() {
+        // Closed since, it must not start a shell; mid-move, `restart` makes the terminal.
+        guard let sleeper = surface as? SleeperSurface, sleeper.open != nil, !isMoving else { return }
+        sleeper.destroy()
+        sleeper.events = nil
+        let window = sleeper.window
+        let hadFocus = window?.firstResponder === sleeper
+        let terminal = TerminalSessionFactory.makeSurface(spec: spec)
+        if sleeper.frame.width > 0, sleeper.frame.height > 0 { terminal.frame = sleeper.frame }
+        terminal.events = self
+        surface = terminal
+        // Not `sessionSurfaceReplaced`: that arranges the tiles again and moves the keyboard.
+        if spec.isSubagent { parkHelperSurface() } else { store?.onSurfaceChange?(self) }
+        sleeper.removeFromSuperview()
+        if hadFocus { window?.makeFirstResponder(terminal) }
     }
 
     /// A cloud pane takes typing from Tako only while mosh or ssh holds it: at any other moment
@@ -336,6 +378,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         isMoving = true
         // The terminal is about to lose its shell; that must not close the session.
         surface.events = nil
+        guard hasTerminal else { return DispatchQueue.global(qos: .userInitiated).async(execute: body) }
         ProcessInspector.shared.takeProcesses(ofSession: id.uuidString) { processes in
             DispatchQueue.global(qos: .userInitiated).async {
                 SessionReaper.stopAndWait(processes, grace: 4)
@@ -415,6 +458,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     /// Resumes the conversation in the same shell, which is back at its prompt.
     func wakeUp() {
+        ensureTerminal()
         // Woken while the CLI is still quitting (a key right after the exit command): the resume
         // waits until it has, so it is never typed into the live CLI.
         let quitting = isAsleep && !sleepExitSeen && !shellAtPrompt
@@ -481,6 +525,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     private func endSleep() {
         isAsleep = false
+        startsByItself = false
         asleepScreen = nil
         spec.asleep = nil
     }
@@ -590,7 +635,11 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// hang up with it (nohup, setsid, daemons).
     /// `whenGone` runs, on another queue, once everything that ran in it has ended.
     private func destroySurface(whenGone: (@Sendable () -> Void)? = nil) {
-        if kind != .browser {
+        if !hasTerminal {
+            // Nothing ran in it. Looked for all the same, another terminal closing just then
+            // could be taken for this one's.
+            whenGone?()
+        } else if kind != .browser {
             ProcessInspector.shared.takeProcesses(ofSession: id.uuidString) { processes in
                 SessionReaper.stop(processes)
                 if let whenGone { SessionReaper.whenGone(processes, whenGone) }
@@ -655,11 +704,13 @@ final class TerminalSession: ObservableObject, Identifiable {
     // MARK: - Screen checks
 
     /// The agent's input prompt is drawn and nothing is asked over it.
-    var showsAgentPrompt: Bool {
+    var showsAgentPrompt: Bool { showsAgentPrompt(on: ScreenLook(surface)) }
+
+    func showsAgentPrompt(on look: ScreenLook) -> Bool {
         guard let marker = kind.adapter?.promptMarker else { return false }
-        let screen = surface.readViewport()
+        let screen = look.text
         let prompt = screen.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix(marker) }
-        return prompt && PromptScreen.menu(screen, kind: kind).isEmpty && !dialogOnScreen
+        return prompt && PromptScreen.menu(screen, kind: kind).isEmpty && !isDialog(screen)
     }
 
     /// A selection dialog (permission prompt, question, menu) is on screen.
@@ -676,15 +727,17 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// Claude Code and Codex ask to trust a new folder, and Codex to sign in, before any hook
     /// fires, so only the screen shows it. Polled; reads the screen only before the first hook
     /// (while starting, or in the first two minutes) and while the prompt is up.
-    func checkTrustPrompt(now: Date = Date()) {
+    /// `look` is the poll's own, when it goes on to check the same screen for more.
+    func checkTrustPrompt(now: Date = Date(), look: ScreenLook? = nil) {
         // Until a cloud agent's pane is attached it shows Tako's own lines about its box.
         guard kind.isAgent, !isAsleep, reachable else { return }
         if spec.isCloud, attachedSince ?? .distantPast < createdAt { attachedSince = now }
-        if kind == .claude, now.timeIntervalSince(startupScreensSince) < 120, answerStartupScreen() { return }
+        let look = look ?? ScreenLook(surface)
+        if kind == .claude, now.timeIntervalSince(startupScreensSince) < 120, answerStartupScreen(look) { return }
         let mayShow = lastHookAt == .distantPast && (state == .starting || now.timeIntervalSince(onScreenSince) < 120)
-        if kind == .claude, checkAccountDialog() { return }
+        if kind == .claude, checkAccountDialog(look) { return }
         guard showingTrustPrompt || mayShow else { return }
-        let screen = surface.readViewport()
+        let screen = look.text
         if PromptScreen.hasSignIn(screen, kind: kind) {
             let reason = "Sign in to \(kind.displayName)"
             trustPromptSeen(true, reason: reason)
@@ -711,9 +764,9 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// on, with "Exit" selected. That is the user's to answer, so it shows on the card; nothing is
     /// typed at it. Looked for while startup screens may come, whatever the hooks said. True while
     /// it is up.
-    private func checkAccountDialog() -> Bool {
+    private func checkAccountDialog(_ look: ScreenLook) -> Bool {
         guard showingTrustPrompt || Date().timeIntervalSince(startupScreensSince) < 120 else { return false }
-        let screen = surface.readViewport()
+        let screen = look.text
         guard accountDialogIsUp(screen) else { return false }
         trustPromptSeen(true, reason: Self.accountReason)
         if state == .needsInput(Self.accountReason), pendingQuestion == nil, !PromptScreen.menu(screen).isEmpty {
@@ -753,10 +806,10 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// launch already decided; left up, they block sessions started from the phone. They can come
     /// after SessionStart, so this runs for the first two minutes whatever the hooks said. True
     /// while one is on screen.
-    private func answerStartupScreen() -> Bool {
+    private func answerStartupScreen(_ look: ScreenLook) -> Bool {
         // Its screen shows words from web pages, and those must never press a key.
         guard !isChromeHelper else { return false }
-        let screen = surface.readViewport()
+        let screen = look.text
         let keys: [String]
         let note: String
         if PromptScreen.hasDevChannelWarning(screen) {
@@ -815,6 +868,10 @@ final class TerminalSession: ObservableObject, Identifiable {
     private var typedWords = TypedWords()
     /// Sumi's screen as it was before the key that is being sent, which can change it.
     private var screenBeforeKey: String?
+    /// When `screenBeforeKey` was read, while it is known to show no menu and no dialog.
+    private var noMenuSince: Date?
+    /// How long that look serves the keys typed after it.
+    private static let noMenuLasts: TimeInterval = 1
     /// When Return sent something from Sumi's prompt that the user hadn't put there, such as the
     /// CLI's suggestion or an older prompt; and whether it may wait behind a turn.
     private var sentNoWords: (at: Date, waits: Bool)?
@@ -1327,6 +1384,7 @@ extension TerminalSession: TerminalSurfaceEvents {
         // Typed while Sumi works, a prompt may join its turn without a hook reporting it.
         if isSumi { noteSentToSumi() }
         screenBeforeKey = nil
+        noMenuSince = nil
         userEdits += 1
         userSubmittedPending()
         userDraftInProgress = false
@@ -1345,7 +1403,10 @@ extension TerminalSession: TerminalSurfaceEvents {
     func surfaceUserPut(_ edit: PromptEdit) {
         guard isSumi else { return }
         // What is typed at a menu or a dialog answers that, and never gets to the prompt.
-        if case .put = edit, hasMenu(screenBeforeKey ?? surface.readViewport()) { return }
+        if case .put = edit, noMenuSince == nil {
+            if hasMenu(screenBeforeKey ?? surface.readViewport()) { return }
+            if screenBeforeKey != nil { noMenuSince = Date() }
+        }
         typedWords.note(edit)
     }
 
@@ -1363,8 +1424,26 @@ extension TerminalSession: TerminalSurfaceEvents {
     }
 
     func surfaceInterceptsKey(_ event: NSEvent) -> Bool {
-        screenBeforeKey = isSumi ? surface.readViewport() : nil
+        if isSumi, !continuesTyping(event) { lookBeforeKey() }
         return interceptWhileAsleep(event)
+    }
+
+    private func lookBeforeKey() {
+        noMenuSince = nil
+        screenBeforeKey = isSumi ? surface.readViewport() : nil
+    }
+
+    /// One more character of a draft, just after a look that showed no menu. At rest a menu or a
+    /// question only comes up by a key that isn't one of these, so the screen needn't be read again.
+    /// Return, and every key while Sumi works or waits on the user, still looks first.
+    private func continuesTyping(_ event: NSEvent) -> Bool {
+        guard state == .idle, !typedWords.isEmpty, let since = noMenuSince, stateChangedAt < since,
+              Date().timeIntervalSince(since) < Self.noMenuLasts,
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
+        let characters = event.characters ?? ""
+        return !characters.isEmpty && characters.unicodeScalars.allSatisfy {
+            $0.value >= 0x20 && $0.value != 0x7F && !(0xF700...0xF8FF).contains($0.value)
+        }
     }
 
     /// The user pressed Return in Sumi's prompt. It counts as their words only when they put some
@@ -1387,7 +1466,7 @@ extension TerminalSession: TerminalSurfaceEvents {
     }
 
     func surfaceTakesText(_ text: String?) -> Bool {
-        screenBeforeKey = isSumi ? surface.readViewport() : nil
+        lookBeforeKey()
         return keepWhileAway(text)
     }
 }

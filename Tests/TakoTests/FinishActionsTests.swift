@@ -190,6 +190,40 @@ final class FinishActionsTests: XCTestCase {
         XCTAssertEqual(files.first?.added, 1)
     }
 
+    func testALoadPastItsLimitLeavesFilesToReadWhenShown() throws {
+        fixture.commit(root, "b.txt")
+        fixture.write(root, "a.txt", "edited a\n")
+        fixture.write(root, "b.txt", "edited b\n")
+        fixture.write(root, "new.txt", "one\ntwo\n")
+        let whole = try Review.changes(at: root, base: nil).get()
+        let cut = try Review.changes(at: root, base: nil, limit: 1).get()
+        XCTAssertEqual(cut.map(\.path), ["a.txt", "b.txt", "new.txt"])
+        XCTAssertEqual(cut.map(\.added), whole.map(\.added))
+        XCTAssertEqual(cut.last?.unread, .newFile)
+        XCTAssertNotNil(cut[1].unread)
+        for (file, full) in zip(cut, whole) {
+            let shown = try Review.shownPatch(of: file, at: root, ignoreWhitespace: false).get()
+            XCTAssertEqual(PatchLine.parse(shown), PatchLine.parse(full.patch), file.path)
+            XCTAssertThrowsError(try Review.shownPatch(of: file, at: root, ignoreWhitespace: false, limit: 1).get())
+        }
+        XCTAssertEqual(try Review.changes(at: root, base: nil, limit: Review.loadLimit).get(), whole)
+    }
+
+    func testACutPatchLosesItsLastFile() {
+        XCTAssertEqual(Review.wholePatches("diff --git a/x b/x\n+1\ndiff --git a/y b/y\n+"), "diff --git a/x b/x\n+1")
+        XCTAssertEqual(Review.wholePatches("diff --git a/x b/x\n+1"), "")
+    }
+
+    func testACancelledLoadIsNeverStarted() async {
+        let load = ChangesLoad(), next = ChangesLoad()
+        load.cancel()
+        let skipped = await load.run { _ in 1 }, read = await next.run { _ in 2 }
+        let stopped = await ChangesLoad().run { load in load.cancel(); return 3 }
+        XCTAssertNil(skipped)
+        XCTAssertEqual(read, 2)
+        XCTAssertNil(stopped)
+    }
+
     // MARK: - Command palette
 
     /// Rows come from what it is handed; looking them up happens once, elsewhere.

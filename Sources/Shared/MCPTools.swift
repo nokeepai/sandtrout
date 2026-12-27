@@ -193,18 +193,19 @@ private let toolDefinitions: [[String: Any]] = [
     ],
     [
         "name": "start_agent",
-        "description": "Delegate an independent subtask to a new agent in its own terminal and git worktree. The user approves it first. Its result (status, reply, branch, changed files) comes to you by itself. Leave out model and effort for the defaults, or pick a smaller model for simple work; a wrong name lists the valid ones.",
+        "description": "Start any Claude, Codex or agy subagent. Call repeatedly for parallel work. Reply, branch and changed files return automatically.",
         "inputSchema": [
             "type": "object",
             "properties": [
-                "task": ["type": "string", "description": "All it needs: goal, constraints, where to look, what done means"],
+                "task": ["type": "string", "description": "Goal, context and constraints"],
                 "kind": ["type": "string", "enum": ["claude", "codex", "agy"], "description": "Default: yours"],
                 "model": ["type": "string"],
                 "effort": ["type": "string"],
-                "label": ["type": "string", "description": "Short kebab-case label"],
+                "label": ["type": "string"],
                 "worktree": ["type": "boolean", "description": "Default true"],
-                "where": ["type": "string", "enum": ["mac", "cloud"], "description": "cloud: a paid box, from what is on GitHub (default: the project's setting)"],
-                "helpers": ["type": "integer", "description": "Cloud: how many you need in all; the user is asked once"],
+                "where": ["type": "string", "enum": ["mac", "cloud"], "description": "Default: project setting. Cloud costs money and uses GitHub."],
+                "show": ["type": "string", "enum": ["subagent", "terminal"], "default": "subagent"],
+                "helpers": ["type": "integer", "description": "First call: total for one approval"],
             ],
             "required": ["task"],
         ],
@@ -627,6 +628,7 @@ func mcpToolRequest(_ name: String, _ given: [String: Any], sessionID: String?, 
         req.model = arguments["model"] as? String
         req.effort = arguments["effort"] as? String
         req.place = arguments["where"] as? String
+        req.show = arguments["show"] as? String
         req.helpers = arguments["helpers"] as? Int
         req.boxes = arguments["boxes"] as? Int
         req.dollars = arguments["dollars"] as? Double
@@ -644,6 +646,7 @@ func mcpToolRequest(_ name: String, _ given: [String: Any], sessionID: String?, 
         req.targets = arguments["terminals"] as? [String]
         req.userRequested = arguments["user_requested"] as? Bool
         req.force = arguments["force"] as? Bool
+        req.flag = arguments["stop_only"] as? Bool
     case "save_layout":
         req = ControlRequest(cmd: .layouts)
         req.text = "save"

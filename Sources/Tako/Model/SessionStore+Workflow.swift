@@ -15,26 +15,21 @@ extension SessionStore {
         return queue
     }
 
-    /// Records a turn boundary for an agent in a Git workspace. Starts close any turn left open
-    /// (an interrupt never sends Stop), so turns never overlap.
+    /// Records a turn boundary for an agent in a Git workspace. Nothing waits for it: the prompt
+    /// is already on its way, and the work runs behind on the repository's own queue.
     func checkpoint(_ session: TerminalSession, phase: Checkpoints.Phase, prompt: String) {
         guard session.kind.isAgent, !session.spec.isCloud, AppSettings.checkpointsEnabled else { return }
         let path = session.spec.workPath, id = session.id.uuidString
         let title = summarize(prompt, limit: 120) ?? "Turn"
         checkpointQueue(for: session).async { [weak session] in
-            let turns = Checkpoints.turns(at: path, session: id)
-            let open = turns.last.flatMap { $0.end == nil ? $0 : nil }
-            switch phase {
-            case .start:
-                if let open { Checkpoints.capture(at: path, session: id, turn: open.index, phase: .end, prompt: open.prompt) }
-                Checkpoints.capture(at: path, session: id, turn: (turns.last?.index ?? 0) + 1, phase: .start, prompt: title)
-            case .end:
-                guard let open else { return }
-                Checkpoints.capture(at: path, session: id, turn: open.index, phase: .end, prompt: open.prompt)
-            }
-            let updated = Checkpoints.turns(at: path, session: id)
+            guard let recorded = Checkpoints.record(phase, at: path, session: id, prompt: title) else { return }
+            let note = recorded.problem.flatMap { Checkpoints.describe($0) }
             DispatchQueue.main.async { [weak session] in
-                MainActor.assumeIsolated { if session?.turns != updated { session?.turns = updated } }
+                MainActor.assumeIsolated {
+                    guard let session else { return }
+                    if session.turns != recorded.turns { session.turns = recorded.turns }
+                    if let note { session.record(.note, note) }
+                }
             }
         }
     }
@@ -313,7 +308,7 @@ extension SessionStore {
     /// `reopen`, and what happened to a missing folder: it is made again from its branch, or the
     /// session opens in its repository. A session that can't come back stays in the list. Git
     /// runs off the main thread, so a second click meanwhile is ignored rather than opening it twice.
-    func reopenExplained(_ spec: LaunchSpec, select: Bool = true) async -> (session: TerminalSession?, note: String?) {
+    func reopenExplained(_ spec: LaunchSpec, select: Bool = true, onHeld: ((String) -> Void)? = nil) async -> (session: TerminalSession?, note: String?) {
         // A crash right after a close leaves the session in both saved lists, and a second one
         // would run a second agent on its conversation.
         if let open = sessions.first(where: { $0.id == spec.id }) {
@@ -356,7 +351,7 @@ extension SessionStore {
             return (nil, nil)
         }
         spec.label = sessions.contains { $0.label == spec.label } ? "" : spec.label
-        let session = await launch(spec, resume: spec.canResume, select: select)
+        let session = await launch(spec, resume: spec.canResume, select: select, onHeld: onHeld)
         // Only now: until it runs again, its worktree is kept because it is in this list.
         recentlyClosed.removeAll { $0.id == spec.id }
         saveRecentlyClosed()

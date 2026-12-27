@@ -71,16 +71,27 @@ final class HookServer: @unchecked Sendable {
         }
     }
 
-    /// The session a request is for, when it carries that session's token and the session may
-    /// use the route.
-    static func authorizedSession(_ request: HookHTTPRequest) -> String? {
+    /// Who sent an authorized request.
+    struct Caller: Equatable {
+        let session: String
+        /// On a cloud box: held to the bridge's routes and to smaller requests.
+        let isRemote: Bool
+
+        /// Its token never changes; whether its session is a live cloud one, which decides the
+        /// token and the routes it gets, does.
+        var isStillAuthorized: Bool { CloudRegistry.contains(session) == isRemote }
+    }
+
+    /// The caller a request's headers name, when they carry that session's token and the session
+    /// may use the route.
+    static func authorizedCaller(_ request: HookHTTPRequest) -> Caller? {
         guard let session = request.headers["x-ht-session"], UUID(uuidString: session) != nil else { return nil }
         let remote = CloudRegistry.contains(session)
         guard remote ? isBridgeRoute(method: request.method, path: request.route) : request.method == "POST" && request.route == path,
               let auth = request.headers["authorization"], auth.hasPrefix("Bearer ") else { return nil }
         let given = Array(auth.dropFirst("Bearer ".count).utf8), expected = Array((remote ? remoteToken(for: session) : token(for: session)).utf8)
         guard given.count == expected.count else { return nil }
-        return zip(given, expected).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0 ? session : nil
+        return zip(given, expected).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0 ? Caller(session: session, isRemote: remote) : nil
     }
 
     /// Browsers send Origin; agents' HTTP clients don't. A page in a browser on this Mac must
@@ -151,7 +162,7 @@ final class HookServer: @unchecked Sendable {
 
     /// How reading a request ended.
     enum ReadOutcome: Equatable {
-        case request(HookHTTPRequest)
+        case request(HookHTTPRequest, from: Caller)
         case unauthorized, malformed, tooLarge, timedOut, closedEarly
 
         var status: String {
@@ -169,14 +180,10 @@ final class HookServer: @unchecked Sendable {
         var handedOff = false
         defer { if !handedOff { close(client) } }
         let outcome = Self.readRequest(client, deadline: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + connectionDeadline)
-        guard case .request(let request) = outcome else {
+        guard case .request(let request, let caller) = outcome else {
             // A dropped hook leaves a card's status stale; keep a trace of each one.
             EventLog.record("hook", "answered \(outcome.status)", fields: ["outcome": "\(outcome)"])
             return reply(client, status: outcome.status)
-        }
-        guard let session = Self.authorizedSession(request) else {
-            EventLog.record("hook", "answered \(ReadOutcome.unauthorized.status)", fields: ["path": request.route])
-            return reply(client, status: ReadOutcome.unauthorized.status)
         }
         guard Self.originAllowed(request.headers) else {
             EventLog.record("hook", "answered 403 Forbidden", fields: ["path": request.route, "origin": request.headers["origin"] ?? ""])
@@ -185,36 +192,35 @@ final class HookServer: @unchecked Sendable {
         guard request.method == "POST", let source = Self.kind(in: request.route, under: "/hook/") else {
             guard let router else { return reply(client, status: "404 Not Found") }
             handedOff = true
-            return router(request, session, HTTPConnection(client))
+            return router(request, caller.session, HTTPConnection(client))
         }
         // Queued before the reply: Claude sends its next event only once this one is answered,
         // so the serial queue gets them in the order they were sent.
-        let handler = self.handler
-        let remote = CloudRegistry.contains(session)
+        let handler = self.handler, session = caller.session
         // A box's event loses every field Tako doesn't show; nil says nothing Tako uses.
-        guard let body = remote ? RemoteHooks.normalize(source: source, body: request.body) : request.body else {
+        guard let body = caller.isRemote ? RemoteHooks.normalize(source: source, body: request.body) : request.body else {
             return reply(client, status: "200 OK")
         }
         // Stamped on the serial queue, so stamps rise in the order the store gets them: a slow
         // read finishing late isn't dropped as older than events queued before it.
         ioQueue.async { handler(source, session, body, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) }
-        reply(client, status: "200 OK", body: remote ? nil : advisor?(session, body))
+        reply(client, status: "200 OK", body: caller.isRemote ? nil : advisor?(session, body))
     }
 
     /// Reads one request until its Content-Length has arrived or `deadline` (uptime ns) passes.
     /// Waits with poll() for the time left rather than a per-read socket timeout: under load
     /// (180 agents) a 2 s SO_RCVTIMEO made read() return EAGAIN mid-request, which used to end
     /// the loop and answer a perfectly good hook with 400, leaving card status stale.
+    /// The headers are read and the caller checked once, as soon as they are in.
     static func readRequest(_ client: Int32, deadline: UInt64) -> ReadOutcome {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        var headChecked = false
+        var accepted: (head: HookHTTPRequest.Head, caller: Caller)?
         var limit = maxHeadBytes
         while true {
-            switch HookHTTPRequest.parse(data) {
-            case .complete(let request): return .request(request)
-            case .invalid: return .malformed
-            case .incomplete: break
+            if let accepted, let request = accepted.head.request(in: data) {
+                // Its cloud session may have ended while the body came in.
+                return accepted.caller.isStillAuthorized ? .request(request, from: accepted.caller) : .unauthorized
             }
             guard data.count <= limit else { return .tooLarge }
             let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
@@ -227,13 +233,18 @@ final class HookServer: @unchecked Sendable {
             if n < 0, errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR { continue }
             guard n > 0 else { return .closedEarly }
             data.append(contentsOf: buffer[0..<n])
-            // Auth comes from the headers, so an unauthorized sender is dropped before its body is read.
-            if !headChecked, let head = HookHTTPRequest.parseHead(data) {
-                guard let session = authorizedSession(head) else { return .unauthorized }
-                headChecked = true
-                let body = CloudRegistry.contains(session) ? maxRemoteBytes : maxRequestBytes
-                guard Int(head.headers["content-length"] ?? "0").map({ $0 <= body }) ?? false else { return .tooLarge }
+            guard accepted == nil else { continue }
+            switch HookHTTPRequest.parseHead(data) {
+            case .incomplete: continue
+            case .invalid: return .malformed
+            case .complete(let head):
+                guard head.bodyStart <= maxHeadBytes else { return .tooLarge }
+                // Auth comes from the headers, so an unauthorized sender is dropped before its body is read.
+                guard let caller = authorizedCaller(head.request) else { return .unauthorized }
+                let body = caller.isRemote ? maxRemoteBytes : maxRequestBytes
+                guard head.length <= body else { return .tooLarge }
                 limit = body + maxHeadBytes
+                accepted = (head, caller)
             }
         }
     }
@@ -335,8 +346,24 @@ final class HTTPConnection: @unchecked Sendable {
 
 /// The parts of an HTTP/1.1 request the hook listener needs. Bodies must have a Content-Length.
 struct HookHTTPRequest: Equatable {
-    enum Parse: Equatable {
-        case incomplete, invalid, complete(HookHTTPRequest)
+    enum HeadParse {
+        case incomplete, invalid, complete(Head)
+    }
+
+    /// The request line and headers, and where the body they announce is.
+    struct Head {
+        /// With an empty body.
+        let request: HookHTTPRequest
+        let bodyStart: Data.Index
+        let length: Int
+
+        /// The whole request, once `data` (the bytes the head was read from, and those since)
+        /// holds all of its body.
+        func request(in data: Data) -> HookHTTPRequest? {
+            guard data.endIndex - bodyStart >= length else { return nil }
+            return HookHTTPRequest(method: request.method, path: request.path, headers: request.headers,
+                                   body: Data(data[bodyStart..<bodyStart + length]))
+        }
     }
 
     let method: String
@@ -348,15 +375,8 @@ struct HookHTTPRequest: Equatable {
     /// The path without its query string, which routing ignores.
     var route: String { String(path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first ?? "") }
 
-    /// The request line and headers as soon as they have all arrived, with an empty body.
-    static func parseHead(_ data: Data) -> HookHTTPRequest? {
-        guard let end = data.range(of: Data("\r\n\r\n".utf8)),
-              case .complete(let head) = parse(Data(data[data.startIndex..<end.lowerBound]) + Data("\r\n\r\n".utf8), bodyOptional: true)
-        else { return nil }
-        return head
-    }
-
-    static func parse(_ data: Data, bodyOptional: Bool = false) -> Parse {
+    /// The request line and headers as soon as they have all arrived.
+    static func parseHead(_ data: Data) -> HeadParse {
         guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return .incomplete }
         let lines = String(decoding: data[data.startIndex..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
         let start = lines[0].split(separator: " ")
@@ -368,8 +388,7 @@ struct HookHTTPRequest: Equatable {
         }
         guard headers["transfer-encoding"] == nil else { return .invalid }
         guard let length = Int(headers["content-length"] ?? "0"), length >= 0 else { return .invalid }
-        let body = data[end.upperBound...]
-        guard bodyOptional || body.count >= length else { return .incomplete }
-        return .complete(HookHTTPRequest(method: String(start[0]), path: String(start[1]), headers: headers, body: Data(body.prefix(length))))
+        let request = HookHTTPRequest(method: String(start[0]), path: String(start[1]), headers: headers, body: Data())
+        return .complete(Head(request: request, bodyStart: end.upperBound, length: length))
     }
 }

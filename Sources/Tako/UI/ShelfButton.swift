@@ -10,7 +10,7 @@ struct ShelfButton: View {
     static func servers(_ store: SessionStore) -> [TerminalSession] {
         store.sessions.filter { $0.kind == .server && !$0.pinnedToGrid && !$0.isMinimized }
     }
-    static func parked(_ store: SessionStore) -> [TerminalSession] { store.sessions.filter(\.isMinimized) }
+    static func parked(_ store: SessionStore) -> [TerminalSession] { store.sessions.filter { $0.isMinimized && !$0.spec.isSubagent } }
 
     var body: some View {
         let servers = Self.servers(store)

@@ -113,10 +113,14 @@ struct LayoutTree: Equatable, Codable {
             root = Self.balanced(order, aspect: aspect)
             return
         }
-        let wanted = Set(order)
+        let wanted = Set(order), leaves = current.leaves
+        var placed = Set(leaves)
+        // Runs on every step of a divider drag, where the tiles are the same ones.
+        guard placed != wanted else { return }
         var node: LayoutNode? = current
-        for id in current.leaves where !wanted.contains(id) { node = node.flatMap { Self.removing(id, from: $0) } }
-        for id in order where !(node?.contains(id) ?? false) {
+        for id in leaves where !wanted.contains(id) { node = node.flatMap { Self.removing(id, from: $0) } }
+        placed.formIntersection(wanted)
+        for id in order where placed.insert(id).inserted {
             node = node.map { Self.inserting(id, into: $0, bounds: bounds) } ?? .leaf(id)
         }
         root = node

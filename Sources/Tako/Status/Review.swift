@@ -8,7 +8,18 @@ enum Review {
         let added: Int
         let removed: Int
         let patch: String
+        /// Set when a load reached its limit before this file: `patch` is empty, and `shownPatch`
+        /// reads it once somebody looks.
+        var unread: Unread? = nil
+
+        enum Unread: Equatable {
+            case since(String), newFile
+        }
     }
+
+    /// Patch text one load for the Changes tab keeps, in bytes, and the longest it shows for a file.
+    static let loadLimit = 16_000_000
+    static let shownLimit = 2_000_000
 
     /// The commit the agent's work is measured against: where it left the branches it is meant to
     /// land on (`OwnWork`) for worktrees, otherwise HEAD (uncommitted changes only).
@@ -40,10 +51,10 @@ enum Review {
         return diffStat(at: path, root: place.root, status: status, baseCommit: work.baseCommit, git: runGit)
     }
 
-    /// The same from what was already read.
-    static func diffStat(at path: String, root: String, status: WorkspaceStatus, baseCommit: String?, git: GitRunner) -> DiffStat? {
+    /// The same from what was already read. `newLines`: lines in the untracked files, when counted.
+    static func diffStat(at path: String, root: String, status: WorkspaceStatus, baseCommit: String?, newLines: Int? = nil, git: GitRunner) -> DiffStat? {
         guard let baseCommit else { return nil }
-        var stat = DiffStat(added: untrackedLines(status.untracked, at: root), removed: 0, files: status.untracked.count)
+        var stat = DiffStat(added: newLines ?? untrackedLines(status.untracked, at: root), removed: 0, files: status.untracked.count)
         // Nothing committed since and nothing edited: git would only confirm it.
         if baseCommit == status.head, status.changed.isEmpty { return stat }
         guard let numstat = git(["-C", path, "diff", "--numstat", baseCommit]) else { return nil }
@@ -57,12 +68,20 @@ enum Review {
         return stat
     }
 
-    /// Lines in new files, for the ~10 s poll: only the first `maxFiles` files under `maxBytes`
-    /// are read; the rest still count as added files, with 0 lines.
-    static func untrackedLines(_ files: [String], at path: String, maxFiles: Int = 50, maxBytes: Int = 256 * 1024) -> Int {
-        files.prefix(maxFiles).reduce(0) { total, file in
-            total + lineCount((path as NSString).appendingPathComponent(file), maxBytes: maxBytes)
-        }
+    /// Lines in new files, up to `NewFileLines.maxFiles` of them.
+    static func untrackedLines(_ files: [String], at path: String) -> Int {
+        var counts = NewFileLines()
+        return counts.total(files, at: path)
+    }
+
+    /// Names of the files `changes` lists for a branch, in its order, from a status already read.
+    /// Nil when git can't tell.
+    static func changedPaths(at path: String, status: WorkspaceStatus, baseCommit: String, git: GitRunner = runGit) -> [String]? {
+        let new = status.untracked.prefix(untrackedLimit)
+        // Nothing committed since and nothing edited: git would only confirm it.
+        if baseCommit == status.head, status.changed.isEmpty { return Array(new) }
+        guard let listed = git(["-C", path, "diff", "--no-renames", "--name-only", "-z", baseCommit]) else { return nil }
+        return listed.utf8.split(separator: 0).map { String(decoding: $0, as: UTF8.self) } + new
     }
 
     /// What a diff is measured against.
@@ -80,40 +99,97 @@ enum Review {
     }
 
     /// `fileDiffs`, or why git couldn't read them, so a failure never shows as "no changes".
-    static func changes(at path: String, base: String?, scope: Scope = .branch, ignoreWhitespace: Bool = false) -> Result<[FileDiff], ReviewError> {
+    /// Past `limit` bytes of patches the files left are listed `unread` (a turn's diff is always
+    /// whole). A load nobody waits for any more ends between two steps, with whatever it has.
+    static func changes(at path: String, base: String?, scope: Scope = .branch, ignoreWhitespace: Bool = false, limit: Int? = nil,
+                        isCancelled: () -> Bool = { false }) -> Result<[FileDiff], ReviewError> {
         if case .turn(let from, let to) = scope {
             return .success(files(fromPatch: Checkpoints.diff(at: path, from: from, to: to, ignoreWhitespace: ignoreWhitespace)))
         }
         let commit = scope == .uncommitted ? runGit(["-C", path, "rev-parse", "HEAD"]) : baseCommit(at: path, base: base)
         // Not a repository, or one with no commit yet: there is nothing to compare with.
         guard let commit, let root = GitPlace.find(path)?.root else { return .success([]) }
-        // Renames off: each side is its own file, so every numstat path names a real file.
-        var diff = ["-c", "core.quotePath=false", "-C", path, "diff", "--no-renames"]
-        if ignoreWhitespace { diff.append("-w") }
-        let listing = gitResult(diff + ["--numstat", commit], timeout: 60)
-        guard listing.succeeded else { return .failure(.git("Couldn't read the changes: " + listing.reason)) }
-        // One process for every patch, split per file, instead of one `git diff` per file.
-        let whole = gitResult(diff + [commit], timeout: 60)
-        guard whole.succeeded else { return .failure(.git("Couldn't read the changes: " + whole.reason)) }
-        let patches = splitPatch(whole.output)
-        var result: [FileDiff] = listing.output.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: "\t", maxSplits: 2)
-            guard parts.count == 3 else { return nil }
-            let file = String(parts[2])
-            let patch = patches[file] ?? runGit(diff + [commit, "--", file]) ?? ""
-            return FileDiff(path: file, added: Int(parts[0]) ?? 0, removed: Int(parts[1]) ?? 0, patch: patch)
+        guard !isCancelled() else { return .success([]) }
+        var result: [FileDiff]
+        switch trackedFiles(at: path, since: commit, ignoreWhitespace: ignoreWhitespace, limit: limit, isCancelled: isCancelled) {
+        case .success(let files): result = files
+        case .failure(let error): return .failure(error)
         }
+        var room = (limit ?? .max) - result.reduce(0) { $0 + $1.patch.utf8.count }
         for file in untrackedFiles(at: path).prefix(untrackedLimit) {
-            let full = (root as NSString).appendingPathComponent(file)
-            let size = (try? FileManager.default.attributesOfItem(atPath: full))?[.size] as? Int ?? 0
-            let content = size > 1_000_000 ? "(file too large to show)"
-                : (try? String(contentsOfFile: full, encoding: .utf8)) ?? "(binary or unreadable file)"
-            // A final newline ends the last line; it doesn't start another (as `lineCount` counts).
-            var lines = content.split(separator: "\n", omittingEmptySubsequences: false).map { "+" + $0 }
-            if content.isEmpty || content.hasSuffix("\n") { lines.removeLast() }
-            result.append(FileDiff(path: file, added: lines.count, removed: 0, patch: "new file\n@@ -0,0 +1,\(lines.count) @@\n" + lines.joined(separator: "\n")))
+            if isCancelled() { break }
+            // One file's text at a time: the read leaves copies behind until its pool ends.
+            let new = autoreleasepool { newFile(file, root: root) }
+            let fits = new.patch.utf8.count <= room
+            if fits { room -= new.patch.utf8.count }
+            result.append(fits ? new : FileDiff(path: file, added: new.added, removed: 0, patch: "", unread: .newFile))
         }
         return .success(result)
+    }
+
+    /// Renames off: each side is its own file, so every numstat path names a real file.
+    private static func diffCommand(at path: String, ignoreWhitespace: Bool) -> [String] {
+        ["-c", "core.quotePath=false", "-C", path, "diff", "--no-renames"] + (ignoreWhitespace ? ["-w"] : [])
+    }
+
+    private static func trackedFiles(at path: String, since commit: String, ignoreWhitespace: Bool, limit: Int?,
+                                     isCancelled: () -> Bool) -> Result<[FileDiff], ReviewError> {
+        let diff = diffCommand(at: path, ignoreWhitespace: ignoreWhitespace)
+        let listing = gitResult(diff + ["--numstat", commit], timeout: 60)
+        guard listing.succeeded else { return .failure(.git("Couldn't read the changes: " + listing.reason)) }
+        guard !isCancelled() else { return .success([]) }
+        // One process for every patch, split per file, instead of one `git diff` per file.
+        let whole = gitResult(diff + [commit], timeout: 60, limit: limit)
+        guard whole.succeeded || whole.wroteTooMuch else { return .failure(.git("Couldn't read the changes: " + whole.reason)) }
+        let patches = splitPatch(whole.wroteTooMuch ? wholePatches(whole.output) : whole.output)
+        let files: [FileDiff] = listing.output.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "\t", maxSplits: 2)
+            guard parts.count == 3 else { return nil }
+            let file = String(parts[2]), added = Int(parts[0]) ?? 0, removed = Int(parts[1]) ?? 0
+            if patches[file] == nil, whole.wroteTooMuch {
+                return FileDiff(path: file, added: added, removed: removed, patch: "", unread: .since(commit))
+            }
+            return FileDiff(path: file, added: added, removed: removed, patch: patches[file] ?? runGit(diff + [commit, "--", file]) ?? "")
+        }
+        return .success(files)
+    }
+
+    /// A patch cut off partway, without its last file: that one isn't all there. A line of a
+    /// file's own never starts with "diff", so this is a header.
+    static func wholePatches(_ cut: String) -> String {
+        cut.range(of: "\ndiff --git ", options: [.backwards, .literal]).map { String(cut[..<$0.lowerBound]) } ?? ""
+    }
+
+    private static func newFile(_ file: String, root: String) -> FileDiff {
+        let full = (root as NSString).appendingPathComponent(file)
+        let size = (try? FileManager.default.attributesOfItem(atPath: full))?[.size] as? Int ?? 0
+        let content = size > 1_000_000 ? "(file too large to show)"
+            : (try? String(contentsOfFile: full, encoding: .utf8)) ?? "(binary or unreadable file)"
+        // A final newline ends the last line; it doesn't start another (as `lineCount` counts).
+        var lines = content.split(separator: "\n", omittingEmptySubsequences: false).map { "+" + $0 }
+        if content.isEmpty || content.hasSuffix("\n") { lines.removeLast() }
+        return FileDiff(path: file, added: lines.count, removed: 0, patch: "new file\n@@ -0,0 +1,\(lines.count) @@\n" + lines.joined(separator: "\n"))
+    }
+
+    /// The patch to show for one of the files `changes` listed, read now if it was left unread, or
+    /// a line saying why there is none.
+    static func shownPatch(of file: FileDiff, at path: String, ignoreWhitespace: Bool, limit: Int = shownLimit) -> Result<String, ReviewError> {
+        let tooLarge = ReviewError.git("(too many changes in this file to show)"), unreadable = ReviewError.git("(couldn't read this file's changes)")
+        let patch: String
+        switch file.unread {
+        case nil: patch = file.patch
+        case .newFile?:
+            guard let root = GitPlace.find(path)?.root else { return .failure(unreadable) }
+            patch = newFile(file.path, root: root).patch
+        case .since(let commit)?:
+            // The listing's paths start at the checkout's root, which `path` can be inside of.
+            let read = gitResult(diffCommand(at: path, ignoreWhitespace: ignoreWhitespace) + [commit, "--", ":(top,literal)" + file.path],
+                                 timeout: 60, limit: limit)
+            if read.wroteTooMuch { return .failure(tooLarge) }
+            guard read.succeeded else { return .failure(unreadable) }
+            patch = read.output
+        }
+        return patch.utf8.count > limit ? .failure(tooLarge) : .success(patch)
     }
 
     /// Per-file diffs from one multi-file patch, counting lines as Git's numstat would.
@@ -244,7 +320,7 @@ enum Review {
         runGit(["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"]).map { ($0 as NSString).deletingLastPathComponent }
     }
 
-    /// New files `fileDiffs` reads at most.
+    /// New files `fileDiffs` and `changedPaths` name at most.
     private static let untrackedLimit = 200
 
     /// How many new files `fileDiffs` leaves out, or nil when it has them all.
@@ -260,11 +336,42 @@ enum Review {
             .split(separator: "\0").map(String.init)
     }
 
-    private static func lineCount(_ file: String, maxBytes: Int) -> Int {
+    /// 0 for a file over `maxBytes`, which isn't read.
+    static func lineCount(_ file: String, maxBytes: Int = 256 * 1024) -> Int {
         let size = (try? FileManager.default.attributesOfItem(atPath: file))?[.size] as? Int ?? 0
         guard size > 0, size <= maxBytes, let data = FileManager.default.contents(atPath: file), !data.isEmpty else { return 0 }
         let newlines = data.reduce(0) { $1 == 0x0A ? $0 + 1 : $0 }
         return data.last == 0x0A ? newlines : newlines + 1
+    }
+}
+
+/// Lines in new files, remembered while a file is untouched: an edit elsewhere in the checkout
+/// would otherwise read all of them again.
+struct NewFileLines {
+    /// Only this many are read; the rest still count as added files, with 0 lines.
+    static let maxFiles = 50
+    /// A file system with coarse times gives two writes in one tick the same stamp, so a count is
+    /// kept only for a file left alone for this long.
+    private static let settled: TimeInterval = 2
+
+    private var known: [String: (stamp: FileStamp, lines: Int)] = [:]
+
+    mutating func total(_ files: [String], at root: String, now: Date = Date(),
+                        count: (String) -> Int = { Review.lineCount($0) }) -> Int {
+        var kept: [String: (stamp: FileStamp, lines: Int)] = [:]
+        var total = 0
+        for file in files.prefix(Self.maxFiles) {
+            let full = (root as NSString).appendingPathComponent(file)
+            // Before the read, so a write during it shows as a change next time.
+            let stamp = FileStamp(full)
+            let lines: Int
+            if let stamp, let last = known[file], last.stamp == stamp { lines = last.lines } else { lines = count(full) }
+            total += lines
+            // A link's stamp says nothing about the file it leads to.
+            if let stamp, stamp.isRegular, now.timeIntervalSince(stamp.changedAt) >= Self.settled { kept[file] = (stamp, lines) }
+        }
+        known = kept
+        return total
     }
 }
 

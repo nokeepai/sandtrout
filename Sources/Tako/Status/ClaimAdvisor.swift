@@ -134,9 +134,9 @@ final class ClaimIndex: @unchecked Sendable {
     }
 
     /// The heads-up for one hook payload, or nil when it edits nothing someone else claimed.
-    /// Cheap when unused: no claims means no parse.
+    /// Cheap when unused: with no claims the payload, which can be megabytes, isn't even searched.
     func advise(editor: UUID, payload: Data, now: Date = Date()) -> (reply: Data, hits: [Hit])? {
-        guard payload.range(of: Data("PreToolUse".utf8)) != nil, !isEmpty,
+        guard !isEmpty, payload.range(of: Data("PreToolUse".utf8)) != nil,
               let json = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] else { return nil }
         let paths = EditHook.paths(json)
         guard !paths.isEmpty else { return nil }

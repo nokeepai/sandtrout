@@ -92,8 +92,8 @@ final class SumiDock {
     func install(in window: NSWindow) {
         self.window = window
         if button.parent !== window { window.addChildWindow(button, ordered: .above) }
-        if state.isOpen, panel.parent !== window { window.addChildWindow(panel, ordered: .above) }
         reposition()
+        if state.isOpen, panel.parent !== window { window.addChildWindow(panel, ordered: .above) }
     }
 
     func reposition() {
@@ -103,6 +103,8 @@ final class SumiDock {
         if state.markSize != markSize { state.markSize = markSize }
         let origin = NSPoint(x: frame.minX + Self.inset, y: frame.minY + Self.inset)
         button.setFrame(NSRect(origin: origin, size: NSSize(width: buttonSize, height: buttonSize)), display: true)
+        // Closed, it is sized when it next opens: until then each size would only make Sumi redraw.
+        guard state.isOpen else { return }
         // Above the button, never taller or wider than the window leaves room for.
         let top = frame.maxY - 52
         let bottom = origin.y + buttonSize + Space.s
@@ -173,8 +175,9 @@ final class SumiDock {
         startIfNeeded()
         state.isOpen = true
         session?.unread = false
-        if panel.parent !== window { window.addChildWindow(panel, ordered: .above) }
+        // Placed first: becoming a child window already shows it.
         reposition()
+        if panel.parent !== window { window.addChildWindow(panel, ordered: .above) }
         panel.makeKeyAndOrderFront(nil)
         if let session {
             session.surface.setOccluded(false)

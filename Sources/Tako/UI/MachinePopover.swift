@@ -14,7 +14,9 @@ struct MachineButton: View {
         let disk = steward.diskWarning
         Button { showing.toggle() } label: {
             Group {
-                if let disk, disk.kind == .diskCritical || !heavy {
+                if !steward.launches.isEmpty {
+                    Tag(text: "\(steward.launches.count) waiting", tint: Palette.attention)
+                } else if let disk, disk.kind == .diskCritical || !heavy {
                     Tag(text: DiskWatch.size(disk.footprintBytes) + " free", tint: Self.diskTint(disk))
                 } else if heavy {
                     Tag(text: "Tako " + ByteCountFormatter.string(fromByteCount: Int64(steward.takoBytes), countStyle: .memory),
@@ -31,16 +33,42 @@ struct MachineButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(disk.map { $0.message + " Click for the machine." } ?? (heavy ? "Tako itself is using a lot of memory. Restart it when nothing is mid-task; agents pick up where they left off. Click for the machine."
+        .help(!steward.launches.isEmpty ? "Agents are waiting to start. Click to see why, or to start them now." : disk.map { $0.message + " Click for the machine." } ?? (heavy ? "Tako itself is using a lot of memory. Restart it when nothing is mid-task; agents pick up where they left off. Click for the machine."
                     : "Machine: Tako's memory, the browser, agents, MCP helpers and stray processes"))
         .accessibilityLabel("Machine")
-        .accessibilityValue(disk?.message ?? (heavy ? "Tako is using a lot of memory" : ""))
+        .accessibilityValue(!steward.launches.isEmpty ? "\(steward.launches.count) waiting to start" : disk?.message ?? (heavy ? "Tako is using a lot of memory" : ""))
         .popover(isPresented: $showing, arrowEdge: .top) {
             MachinePopover(store: store)
         }
     }
 
     static func diskTint(_ warning: Escalation) -> Color { warning.kind == .diskCritical ? Palette.failed : Palette.attention }
+}
+
+/// The agents waiting to start and why, each with a way to start it anyway.
+private struct WaitingLaunches: View {
+    @ObservedObject var steward: Steward
+
+    var body: some View {
+        if !steward.launches.isEmpty {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                SectionHeader("Waiting to start")
+                Text("They start by themselves when there's room" + (steward.launchBlocker().map { ": \($0)." } ?? "."))
+                    .font(Typeface.caption).foregroundStyle(Tone.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(steward.launches) { launch in
+                    HStack(spacing: Space.s) {
+                        Text(launch.name).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: Space.xs)
+                        Button("Start Now") { steward.startNow(launch.id) }
+                            .buttonStyle(.secondaryAction)
+                            .accessibilityLabel("Start \(launch.name) now")
+                    }
+                }
+            }
+            Hairline()
+        }
+    }
 }
 
 /// Tako, the browser, the agents and the Mac's memory on one card, read once as it opens. It
@@ -63,6 +91,7 @@ struct MachinePopover: View {
             VStack(alignment: .leading, spacing: Space.m) {
                 header(shown)
                 Hairline()
+                if preview == nil { WaitingLaunches(steward: .shared) }
                 if let disk = shown.diskWarning { diskSection(shown, disk) }
                 takoSection(shown, trend: trend)
                 browserSection(shown)

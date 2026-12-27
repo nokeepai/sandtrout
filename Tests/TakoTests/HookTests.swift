@@ -49,6 +49,26 @@ final class HookTests: XCTestCase {
         XCTAssertFalse(SessionStore.dropUnusedToolOutput(&pre))
     }
 
+    func testOnceReadBashOutputLeavesOnlyItsBackgroundTask() {
+        var ran: [String: Any] = ["hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": ["command": "make"],
+                                  "tool_response": ["stdout": "long", "stderr": ""]]
+        SessionStore.dropReadToolOutput(&ran)
+        XCTAssertNil(ran["tool_response"])
+        XCTAssertNotNil(ran["tool_input"])
+
+        var sent: [String: Any] = ["hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_response": ["stdout": "long", "backgroundTaskId": "b1"]]
+        SessionStore.dropReadToolOutput(&sent)
+        XCTAssertEqual(sent["tool_response"] as? [String: String], ["backgroundTaskId": "b1"])
+
+        var failed: [String: Any] = ["hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "error": "long"]
+        SessionStore.dropReadToolOutput(&failed)
+        XCTAssertNil(failed["error"])
+
+        var turn: [String: Any] = ["hook_event_name": "StopFailure", "error": "rate_limit"]
+        SessionStore.dropReadToolOutput(&turn)
+        XCTAssertEqual(turn["error"] as? String, "rate_limit")
+    }
+
     /// Every publish redraws the agent's row, and an agent at work ends several tool calls a second.
     func testAToolCallEndingWithNothingNewPublishesNothing() {
         let session = TerminalSession(spec: LaunchSpec(label: "api", kind: .claude, cwd: "/workspace/atlas"), resume: false)
@@ -64,6 +84,22 @@ final class HookTests: XCTestCase {
                         json: ["hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": ["file_path": "/a"]], sentAt: nil)
         XCTAssertEqual(published, 0)
         XCTAssertEqual(session.state, .working)
+    }
+
+    func testTheSameToolCallAgainPublishesNothingButIsTheOnePending() throws {
+        let session = TerminalSession(spec: LaunchSpec(label: "api", kind: .claude, cwd: "/workspace/atlas"), resume: false)
+        defer { session.terminate() }
+        let store = SessionStore(previewSessions: [session], previewLayout: .focus)
+        session.apply(.processStarted, source: "test", force: .working)
+        let read: [String: Any] = ["hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": ["file_path": "/a"]]
+        store.applyHook(source: "claude", session: session, json: read, sentAt: nil)
+        let first = try XCTUnwrap(session.pendingCall)
+        var published = 0
+        let watch = session.objectWillChange.sink { published += 1 }
+        defer { watch.cancel() }
+        store.applyHook(source: "claude", session: session, json: read, sentAt: nil)
+        XCTAssertEqual(published, 0)
+        XCTAssertFalse(try XCTUnwrap(session.pendingCall) === first, "an approval is about the newest call")
     }
 
     /// Read off the main thread on the way in, and only from the output itself.
@@ -107,21 +143,22 @@ final class HookTests: XCTestCase {
     func testParsesARequestOnceTheBodyHasArrived() throws {
         let id = UUID().uuidString
         let raw = post(session: id, token: "t")
-        guard case .incomplete = HookHTTPRequest.parse(raw.prefix(40)) else { return XCTFail("headers not complete") }
-        guard case .incomplete = HookHTTPRequest.parse(raw.dropLast(3)) else { return XCTFail("body not complete") }
-        guard case .complete(let request) = HookHTTPRequest.parse(raw) else { return XCTFail("complete") }
+        guard case .incomplete = HookHTTPRequest.parseHead(raw.prefix(40)) else { return XCTFail("headers not complete") }
+        guard case .complete(let head) = HookHTTPRequest.parseHead(raw) else { return XCTFail("complete") }
+        XCTAssertNil(head.request(in: raw.dropLast(3)), "body not complete")
+        let request = try XCTUnwrap(head.request(in: raw + Data("more".utf8)), "nothing past the body is part of it")
         XCTAssertEqual(request.method, "POST")
         XCTAssertEqual(request.path, "/hook/claude")
         XCTAssertEqual(request.headers["x-ht-session"], id)
         XCTAssertEqual(String(decoding: request.body, as: UTF8.self), #"{"hook_event_name":"Stop"}"#)
-        guard case .invalid = HookHTTPRequest.parse(Data("garbage\r\n\r\n".utf8)) else { return XCTFail("invalid") }
+        guard case .invalid = HookHTTPRequest.parseHead(Data("garbage\r\n\r\n".utf8)) else { return XCTFail("invalid") }
     }
 
     func testOnlyASessionsOwnTokenIsAccepted() throws {
         let id = UUID().uuidString, other = UUID().uuidString
         func authorized(_ raw: Data) -> String? {
-            guard case .complete(let request) = HookHTTPRequest.parse(raw) else { return nil }
-            return HookServer.authorizedSession(request)
+            guard case .complete(let head) = HookHTTPRequest.parseHead(raw) else { return nil }
+            return HookServer.authorizedCaller(head.request)?.session
         }
         XCTAssertEqual(authorized(post(session: id, token: HookServer.token(for: id))), id)
         XCTAssertNil(authorized(post(session: id, token: HookServer.token(for: other))))

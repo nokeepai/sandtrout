@@ -215,12 +215,13 @@ struct ClaudeAdapter: AgentAdapter {
         return beside.filter { FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path) } + [transcript]
     }
 
-    func signedInEmail(home: URL, isDefault: Bool) -> String? {
+    func signInFile(home: URL, isDefault: Bool) -> URL? {
         // The default account keeps its state in ~/.claude.json; others in <dir>/.claude.json.
-        let file = isDefault
-            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json")
-            : home.appendingPathComponent(".claude.json")
-        guard let data = try? Data(contentsOf: file),
+        (isDefault ? FileManager.default.homeDirectoryForCurrentUser : home).appendingPathComponent(".claude.json")
+    }
+
+    func signedInEmail(home: URL, isDefault: Bool) -> String? {
+        guard let file = signInFile(home: home, isDefault: isDefault), let data = try? Data(contentsOf: file),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let oauth = json["oauthAccount"] as? [String: Any] else { return nil }
         return oauth["emailAddress"] as? String

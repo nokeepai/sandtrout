@@ -25,7 +25,7 @@ enum SwitcherModel {
         if let message = messageItem(query, store: store) { return [message] }
         let commandOnly = query.hasPrefix(">")
         let search = commandOnly ? String(query.dropFirst()).trimmingCharacters(in: .whitespaces) : query
-        let candidates: [TerminalSession] = commandOnly ? [] : store.sessions
+        let candidates: [TerminalSession] = commandOnly ? [] : store.sessions.filter { !$0.spec.isSubagent }
         let ranked: [(session: TerminalSession, score: Int, index: Int)] = candidates.enumerated()
             .map { index, session in (session: session, score: score(search, session), index: index) }
             .filter { $0.score > 0 }

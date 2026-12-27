@@ -17,6 +17,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private var sidebarItem: NSSplitViewItem?
     private var inspectorItem: NSSplitViewItem?
+    private let inspectorPane = InspectorPane(isShown: false)
+    /// The inspector's backing until `buildInspector` fills it.
+    private var emptyInspector: NSViewController?
     /// The sidebar's and inspector's backings, which carry the theme's pane fill.
     private var paneBackings: [NSView] = []
     private let canvas = InkCanvas()
@@ -170,15 +173,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         detailItem.minimumThickness = 420
         split.addSplitViewItem(detailItem)
 
-        let inspectorHost = NSHostingController(rootView: InspectorView(store: store, actions: actions))
-        inspectorHost.sizingOptions = []
-        let inspector = NSSplitViewItem(inspectorWithViewController: backed(inspectorHost))
+        let inspectorBacking = backing()
+        emptyInspector = inspectorBacking
+        let inspector = NSSplitViewItem(inspectorWithViewController: inspectorBacking)
         inspector.minimumThickness = 340
         inspector.maximumThickness = 640
         inspector.canCollapse = true
         inspector.isCollapsed = true
         split.addSplitViewItem(inspector)
         inspectorItem = inspector
+        inspector.publisher(for: \.isCollapsed)
+            .filter { $0 }
+            .sink { [weak store] _ in MainActor.assumeIsolated { store?.inspectedHelper = nil } }
+            .store(in: &subscriptions)
+        inspector.publisher(for: \.isCollapsed)
+            .removeDuplicates()
+            .sink { [inspectorPane] isCollapsed in MainActor.assumeIsolated { inspectorPane.isShown = !isCollapsed } }
+            .store(in: &subscriptions)
         split.splitView.autosaveName = "KuronamiWorkspace.v3"
         // The inspector opens on demand (review chip, ⌥⌘R); don't restore it open and empty.
         DispatchQueue.main.async { inspector.isCollapsed = true }
@@ -190,10 +201,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Wraps a view controller's view in a backing that carries the theme's pane fill.
     private func backed(_ child: NSViewController) -> NSViewController {
+        let wrapper = backing()
+        fill(wrapper, with: child)
+        return wrapper
+    }
+
+    private func backing() -> NSViewController {
         let wrapper = NSViewController()
         let effect = NSView()
         effect.wantsLayer = true
         paneBackings.append(effect)
+        wrapper.view = effect
+        return wrapper
+    }
+
+    private func fill(_ wrapper: NSViewController, with child: NSViewController) {
+        let effect = wrapper.view
         wrapper.addChild(child)
         child.view.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(child.view)
@@ -203,8 +226,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             child.view.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
             child.view.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
         ])
-        wrapper.view = effect
-        return wrapper
+    }
+
+    /// The inspector starts collapsed, so its contents are made once the window is on screen, or
+    /// when it is first opened if that comes sooner.
+    func buildInspector() {
+        guard let wrapper = emptyInspector else { return }
+        emptyInspector = nil
+        let host = NSHostingController(rootView: InspectorView(store: store, actions: actions, pane: inspectorPane))
+        host.sizingOptions = []
+        fill(wrapper, with: host)
     }
 
     func showSidebar() {
@@ -243,11 +274,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func toggleInspector() {
         guard let inspectorItem else { return }
+        buildInspector()
         if Motion.reduced { inspectorItem.isCollapsed.toggle() }
         else { inspectorItem.animator().isCollapsed.toggle() }
     }
 
     func showInspector(for session: TerminalSession, tab: InspectorTab = .changes) {
+        buildInspector()
         store.select(session)
         store.inspectorTab = tab
         if inspectorItem?.isCollapsed == true {
@@ -280,6 +313,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             else if session.isDetached { self?.detachedTiles.close(session) }
             else { self?.terminalArea.unmount(session) }
         }
+        store.onShowHelper = { [weak self] in
+            self?.buildInspector()
+            self?.inspectorItem?.isCollapsed = false
+        }
         store.onShowSumi = { [weak self] in self?.sumiDock.open() }
         store.onShowDetached = { [weak self] session in self?.detachedTiles.show(session) }
         store.onDetach = { [weak self] session in self?.detach(session) }
@@ -294,6 +331,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         store.onArrangementChange = { [weak self] in self?.arrange(takeFocus: true) }
         store.onArrangeTiles = { [weak self] root in self?.terminalArea.setTree(root, for: .grid) }
         store.onStatusChange = { [weak self] in self?.arrange(takeFocus: false) }
+        store.onTileChange = { [weak self] session in self?.refreshTile(of: session) }
         store.confirmHandler = { [weak self] title, message, completion in
             guard let self else { completion(false); return }
             // Taken back when the agent that asked gives up (SessionStore+HeldQuestion).
@@ -343,7 +381,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Pops a tile out of the canvas into its own window, opening where the tile was.
     func detach(_ session: TerminalSession) {
-        guard !session.isDetached, !session.isSumi else { return }
+        guard !session.isDetached, !session.isSumi, !session.spec.isSubagent else { return }
         let frame = terminalArea.screenFrame(of: session.id)
         session.isDetached = true
         terminalArea.unmount(session)
@@ -373,6 +411,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         terminalArea.apply(mode: store.layout, visible: store.visibleIDs, focused: store.selectedID, takeFocus: takeFocus)
         updateShelfButton()
         terminalArea.refreshAttention()
+        updateTitle()
+        detachedTiles.refresh()
+    }
+
+    /// One session's status changed and every tile stays where it is.
+    private func refreshTile(of session: TerminalSession) {
+        // Nothing would take a key: the full pass gives the keyboard back to the focused tile.
+        if let window, Self.keyboardIsLost(in: window) { return arrange(takeFocus: false) }
+        terminalArea.refreshAttention(for: session.id)
+        detachedTiles.refresh(session)
+        updateTitle()
+    }
+
+    private func updateTitle() {
         let title: String, subtitle: String
         if let session = store.selected {
             title = "@" + session.label
@@ -384,7 +436,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Setting these relayouts the titlebar even when unchanged.
         if window?.title != title { window?.title = title }
         if window?.subtitle != subtitle { window?.subtitle = subtitle }
-        detachedTiles.refresh()
     }
 
     func showSearch() {
@@ -679,7 +730,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard session.kind != .browser else { store.close(session); return }
         // A shell or server reads as running while it lives, so it holds work only while a program
         // other than its shell is running in it.
-        let running = session.state == .working || session.state.needsAttention
+        let running = !store.busyHelpers(of: session).isEmpty || session.state == .working || session.state.needsAttention
             || (session.state == .running && (session.kind.isAgent || session.foregroundProcess != nil || session.nestedShells > 0))
         let spec = session.spec
         guard spec.isWorktree else {
@@ -701,6 +752,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let spec = session.spec
         var parts: [String] = []
         if let risk, !risk.isEmpty { parts.append(risk.headline(base: spec.baseBranch) + ".") }
+        if !store.busyHelpers(of: session).isEmpty {
+            parts.append("Active helpers will stay in the sidebar. Queued starts will be cancelled.")
+        }
         if running { parts.append(session.kind.isAgent ? "Still working." : "Still running.") }
         let canMerge = !running && spec.isWorktree && spec.baseBranch != nil && risk?.isEmpty == false && risk?.baseUnknown != true
         let leaveTitle = running ? (archive ? "Stop and archive" : "Stop and close") : archive ? "Archive, keep work on branch" : "Close, leave work in folder"
@@ -849,6 +903,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         // Sumi's panel is the window's child and would be left open with nothing under it.
         sumiDock.close(restoreFocus: false)
+        store.inspectedHelper = nil
         sender.orderOut(nil)
         return false
     }

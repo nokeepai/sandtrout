@@ -78,7 +78,8 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
     /// seems to ignore typing) until the view is re-added to a window.
     private var displayObservers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var hostOccluded = true
-    private var lastPixelSize: NSSize?
+    private var sizeGate = SurfaceSizeGate()
+    private var sizeWork: DispatchWorkItem?
     private var lastContentScale: NSSize?
 
     override var acceptsFirstResponder: Bool { true }
@@ -91,6 +92,8 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
         wantsLayer = true
         LiveSurfaces.register(self)
         createSurface(launch)
+        // Ghostty defaults to visible, even before a tile or window exists.
+        updateOcclusion()
         updateTrackingAreas()
         registerForDraggedTypes([.fileURL, .string, .URL])
     }
@@ -337,7 +340,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
 
     /// The visible rows only: cheap enough to poll for previews.
     func readViewport() -> String {
-        read(GHOSTTY_POINT_VIEWPORT) ?? ""
+        read(GHOSTTY_POINT_VIEWPORT) { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 
     /// Returns the last `lines` lines of the screen including scrollback.
@@ -346,18 +349,14 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
         // The active area is the bottom screenful, so most reads never copy the scrollback. Its
         // first line may be the tail of a row wrapped from above, so it answers only when it
         // holds more than `count` lines.
-        let active = Self.lines(read(GHOSTTY_POINT_ACTIVE) ?? "")
-        if active.count > count { return active.suffix(count).joined(separator: "\n") }
-        return Self.lines(read(GHOSTTY_POINT_SCREEN) ?? "").suffix(count).joined(separator: "\n")
+        if let active = read(GHOSTTY_POINT_ACTIVE, { TextTail($0, lines: count) }), active.isCut { return active.text }
+        // libghostty 1.3.1 can't start a read partway down the scrollback: it clamps an exact y to
+        // the visible rows whatever the tag. So it lays out all of it, and only the end is taken.
+        return read(GHOSTTY_POINT_SCREEN) { TextTail($0, lines: count) }?.text ?? ""
     }
 
-    /// Lines without the blank ones at the bottom.
-    private static func lines(_ text: String) -> [Substring] {
-        Array(text.split(separator: "\n", omittingEmptySubsequences: false)
-            .reversed().drop(while: { $0.trimmingCharacters(in: .whitespaces).isEmpty }).reversed())
-    }
-
-    private func read(_ tag: ghostty_point_tag_e) -> String? {
+    /// `take` gets libghostty's own copy of the text, which is gone once it returns.
+    private func read<Value>(_ tag: ghostty_point_tag_e, _ take: (UnsafeRawBufferPointer) -> Value) -> Value? {
         guard let surface else { return nil }
         var text = ghostty_text_s()
         let selection = ghostty_selection_s(
@@ -366,7 +365,7 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
             rectangle: false)
         guard ghostty_surface_read_text(surface, selection, &text) else { return nil }
         defer { ghostty_surface_free_text(surface, &text) }
-        return String(cString: text.text)
+        return take(UnsafeRawBufferPointer(start: text.text, count: Int(text.text_len)))
     }
 
     func performBinding(_ action: String) {
@@ -444,13 +443,52 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
         pushSize(newSize)
     }
 
+    /// Without a tile there is no first layout to size the PTY or sync focus.
+    func parkOutsideWindow() {
+        pushSize(frame.size)
+        reportsUnfocused = true
+        setOccluded(true)
+    }
+
     private func pushSize(_ size: NSSize) {
-        guard let surface, size.width > 0, size.height > 0 else { return }
-        let scaled = convertToBacking(size)
+        guard surface != nil, size.width > 0, size.height > 0 else { return }
+        // Outside a window there is nothing to convert by: the scale the surface was made with holds.
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let scaled = window == nil ? NSSize(width: size.width * scale, height: size.height * scale) : convertToBacking(size)
         let pixels = NSSize(width: scaled.width.rounded(), height: scaled.height.rounded())
-        guard pixels != lastPixelSize else { return }
-        lastPixelSize = pixels
+        switch sizeGate.offer(pixels, at: ProcessInfo.processInfo.systemUptime) {
+        case .skip: break
+        case .send: sendSize(pixels)
+        case .wait(let delay): if sizeWork == nil { sendWaitingSize(after: delay) }
+        }
+    }
+
+    private func sendSize(_ pixels: NSSize) {
+        sizeWork?.cancel()
+        sizeWork = nil
+        guard let surface else { return }
         ghostty_surface_set_size(surface, UInt32(pixels.width), UInt32(pixels.height))
+    }
+
+    /// The main queue also runs while the mouse is held in a resize or a drag.
+    private func sendWaitingSize(after delay: TimeInterval) {
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.flushSize() }
+        }
+        sizeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Sends the size that waits, if any, now.
+    private func flushSize() {
+        sizeWork?.cancel()
+        sizeWork = nil
+        if let pixels = sizeGate.due(at: ProcessInfo.processInfo.systemUptime) { sendSize(pixels) }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        flushSize()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -466,7 +504,8 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
         let scale = NSSize(width: backing.width / frame.width, height: backing.height / frame.height)
         if scale != lastContentScale {
             lastContentScale = scale
-            lastPixelSize = nil
+            // The same pixels hold another grid at another scale: sent again, and at once.
+            sizeGate = SurfaceSizeGate()
             ghostty_surface_set_content_scale(surface, scale.width, scale.height)
         }
         pushSize(frame.size)
@@ -509,8 +548,10 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
             }
         }
         syncSurfaceFocus()
-        updateOcclusion()
+        // A move to another window can change both display and backing scale.
+        // Queue those changes before the renderer prepares its first frame.
         updateDisplay()
+        updateOcclusion()
     }
 
     /// Points libghostty at the window's current display, so vsync follows the screen it is on.

@@ -3,7 +3,8 @@ import Foundation
 /// Snapshots of an agent's workspace at each turn boundary, kept as hidden Git commits under
 /// `refs/kuronami/<session>/`. A snapshot is built in a throwaway index, so the user's index,
 /// HEAD, branches and stash are never touched, and .gitignored files are left out. So are large
-/// files Git doesn't track (CheckpointSkips.swift), which each snapshot lists instead.
+/// files Git doesn't track (CheckpointSkips.swift), which each snapshot lists instead. What it
+/// learns about the other untracked files is kept for the next one (CheckpointIndex.swift).
 ///
 /// That gives three things the agent CLIs don't: the diff of exactly one turn, reverting files to
 /// how they were before any turn, and undoing that revert (every restore snapshots first).
@@ -33,6 +34,11 @@ enum Checkpoints {
         prefix(session: session) + String(format: "%04d-%@", turn, phase.rawValue)
     }
 
+    /// Files in a git dir that last only as long as a snapshot or a restore does.
+    static let temporaryIndex = "kuronami-index-", temporaryRestore = "kuronami-restore-"
+    /// Files in a git dir that make the next snapshot there quicker, and can go at any time.
+    static let learned = [UntrackedCache.fileName, SlowSnapshot.fileName]
+
     // MARK: - Capture
 
     /// Snapshots the working tree (tracked and untracked, minus ignored files) as a commit whose
@@ -43,52 +49,149 @@ enum Checkpoints {
 
     /// `snapshot`, with the large untracked files it left out.
     static func take(at path: String, message: String, environment extra: [String: String] = [:], excluding: [String] = []) -> Snapshot? {
-        guard let place = Git.run(["rev-parse", "--absolute-git-dir", "--show-toplevel"], at: path)?.split(separator: "\n").map(String.init),
-              place.count == 2 else { return nil }
-        let (gitDir, root) = (place[0], place[1])
-        let index = (gitDir as NSString).appendingPathComponent("kuronami-index-\(UUID().uuidString)")
-        // A long list of files to leave out, or their record, wouldn't fit on a command line.
+        guard let place = Place(at: path),
+              case .success(let written) = writeTree(at: path, place: place, environment: extra, excluding: excluding),
+              let commit = Self.commit(written, at: path, place: place, message: message, date: Date(), environment: extra) else { return nil }
+        return Snapshot(commit: commit, root: place.root, skipped: written.skipped)
+    }
+
+    /// Where a workspace's repository is, and the commit it is on.
+    struct Place {
+        let gitDir: String
+        /// The main checkout's git dir, when this is a worktree.
+        let commonDir: String
+        let root: String
+        /// Nil before the first commit.
+        let head: String?
+
+        init?(at path: String) {
+            // `--revs-only` leaves out a HEAD that names no commit yet, where Git would fail.
+            let arguments = ["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--show-toplevel", "--revs-only", "HEAD"]
+            guard let lines = Git.run(arguments, at: path)?.split(separator: "\n").map(String.init),
+                  lines.count == 3 || lines.count == 4 else { return nil }
+            // A folder's name can hold a line break.
+            if lines.count == 4, !lines[3].allSatisfy(\.isHexDigit) { return nil }
+            gitDir = lines[0]
+            commonDir = lines[1]
+            root = lines[2]
+            head = lines.count == 4 ? lines[3] : nil
+        }
+    }
+
+    struct WrittenTree {
+        let id: String
+        let skipped: [Skipped]
+    }
+
+    enum SnapshotProblem: Error, Equatable {
+        case git
+        /// Files Git would have to store, and their bytes.
+        case tooMuch(files: Int, bytes: Int64)
+    }
+
+    /// The most a turn's snapshot stores at once. Past this it would take minutes, twice a turn,
+    /// and never finish within its time.
+    static let mostNew = (files: 100_000, bytes: Int64(4) << 30)
+
+    /// Writes the workspace's files as a tree. `limited`: gives up when more than `most` is new.
+    static func writeTree(at path: String, place: Place, environment extra: [String: String] = [:], excluding: [String] = [],
+                          limited most: (files: Int, bytes: Int64)? = nil,
+                          slowAfter: TimeInterval = SlowSnapshot.after) -> Result<WrittenTree, SnapshotProblem> {
+        let started = Date()
+        let index = (place.gitDir as NSString).appendingPathComponent("\(temporaryIndex)\(UUID().uuidString)")
+        // A long list of files to leave out wouldn't fit on a command line.
         let list = index + ".list"
-        defer { for file in [index, list] { try? FileManager.default.removeItem(atPath: file) } }
+        defer { for file in [index, list, index + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
         let environment = extra.merging(["GIT_INDEX_FILE": index]) { _, new in new }
-        let head = Git.run(["rev-parse", "--verify", "-q", "HEAD"], at: path)
         // Start from a copy of the real index: its stat cache lets `add -A` hash only files that
         // changed, instead of every file in the repository. Without one, start from HEAD.
-        let realIndex = (gitDir as NSString).appendingPathComponent("index")
-        let seeded = (try? FileManager.default.copyItem(atPath: realIndex, toPath: index)) != nil
-        if !seeded, head != nil { _ = Git.run(["read-tree", "HEAD"], at: path, environment: environment) }
-        var skipped: [Skipped] = []
-        func addAndWriteTree() -> String? {
-            // Listed against the index in use: starting again from HEAD makes more files untracked.
-            guard let large = largeUntracked(at: path, root: root, environment: environment, excluding: excluding) else { return nil }
-            skipped = large
+        let realIndex = (place.gitDir as NSString).appendingPathComponent("index")
+        let indexStamp = fileInfo(realIndex).map(FileTime.stamp)
+        func copyIndex() -> Bool {
+            try? FileManager.default.removeItem(atPath: index)
+            return (try? FileManager.default.copyItem(atPath: realIndex, toPath: index)) != nil
+        }
+        func readHead() {
+            try? FileManager.default.removeItem(atPath: index)
+            if place.head != nil { _ = Git.run(["read-tree", "HEAD"], at: path, environment: environment) }
+        }
+        func addAndWriteTree(_ others: [Untracked]) -> WrittenTree? {
+            let large = others.compactMap(\.skipped)
             var add = ["add", "-A", "--", ":/"] + excluding
             if !large.isEmpty {
                 let specs = [":/"] + excluding + large.map { ":(top,exclude,literal)" + $0.path }
                 guard FileManager.default.createFile(atPath: list, contents: Data(specs.joined(separator: "\0").utf8)) else { return nil }
                 add = ["add", "-A", "--pathspec-from-file=" + list, "--pathspec-file-nul"]
             }
-            guard Git.run(add, at: path, environment: environment) != nil else { return nil }
-            return Git.run(["write-tree"], at: path, environment: environment)
+            // The first snapshot of many files hashes them all; cut short, it would start over every turn.
+            guard Git.run(add, at: path, environment: environment, timeout: 120) != nil,
+                  let tree = Git.run(["write-tree"], at: path, environment: environment) else { return nil }
+            return WrittenTree(id: tree, skipped: large)
         }
-        var written = addAndWriteTree()
+
+        let seeded = copyIndex()
+        if !seeded { readHead() }
+        var written: WrittenTree?
+        if let others = untracked(at: path, root: place.root, environment: environment, excluding: excluding) {
+            // Objects in a scratch store are gone afterwards, so what such a snapshot learned is not kept.
+            let keeps = extra.isEmpty && excluding.isEmpty
+            let slow = keeps ? SlowSnapshot.load(place.gitDir) : nil
+            let witness = slow == nil ? nil : SlowSnapshot.witness(at: path, place: place, environment: environment,
+                                                                    indexStamp: seeded ? indexStamp : nil, others: others, started: started)
+            if let slow, slow.stillHolds(witness) { return .success(WrittenTree(id: slow.tree, skipped: slow.skipped)) }
+
+            let cache = seeded ? UntrackedCache(place: place, path: path, index: index, others: others) : nil
+            if let most {
+                let new = others.filter { $0.isSaved && cache?.knows($0) != true }
+                let bytes = new.reduce(Int64(0)) { $0 + $1.bytes }
+                if new.count > most.files || bytes > most.bytes { return .failure(.tooMuch(files: new.count, bytes: bytes)) }
+            }
+            if let cache, cache.fill(index, realIndex: realIndex) {
+                written = addAndWriteTree(others)
+                // Git may have cleaned up a file's old contents. Start again without them.
+                if written == nil, !copyIndex() { readHead() }
+            }
+            if written == nil { written = addAndWriteTree(others) }
+            if let written, keeps {
+                cache?.save(from: index, started: started)
+                if Date().timeIntervalSince(started) >= slowAfter {
+                    SlowSnapshot(date: Date(), tree: written.id, skipped: written.skipped, witness: witness).save(place.gitDir)
+                } else if slow != nil {
+                    SlowSnapshot.remove(place.gitDir)
+                }
+            }
+        }
         // A conflicted index (mid-merge) keeps unmerged entries `add` didn't reach, an excluded
         // path say, and write-tree refuses them. Start again from HEAD instead.
         if written == nil, seeded {
-            try? FileManager.default.removeItem(atPath: index)
-            if head != nil { _ = Git.run(["read-tree", "HEAD"], at: path, environment: environment) }
-            written = addAndWriteTree()
+            readHead()
+            // Listed again: starting from HEAD makes more files untracked.
+            written = untracked(at: path, root: place.root, environment: environment, excluding: excluding).flatMap(addAndWriteTree)
         }
-        guard let tree = written else { return nil }
-        let subject = message.isEmpty ? "Tako checkpoint" : message
-        var args = ["commit-tree", tree, "-m", subject]
-        if !skipped.isEmpty {
-            guard FileManager.default.createFile(atPath: list, contents: Data(self.message(subject, skipped: skipped).utf8)) else { return nil }
-            args = ["commit-tree", tree, "-F", list]
+        guard let written else { return .failure(.git) }
+        return .success(written)
+    }
+
+    private static let emptyMessage = "Tako checkpoint"
+
+    /// Commits a snapshot's tree on top of HEAD, with the files it left out in the message.
+    private static func commit(_ written: WrittenTree, at path: String, place: Place, message: String, date: Date,
+                               environment extra: [String: String] = [:]) -> String? {
+        let subject = message.isEmpty ? emptyMessage : message
+        // Their record wouldn't fit on a command line either.
+        let file = (place.gitDir as NSString).appendingPathComponent("\(temporaryIndex)\(UUID().uuidString).message")
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        var arguments = ["commit-tree", written.id, "-m", subject]
+        if !written.skipped.isEmpty {
+            guard FileManager.default.createFile(atPath: file, contents: Data(self.message(subject, skipped: written.skipped).utf8)) else { return nil }
+            arguments = ["commit-tree", written.id, "-F", file]
         }
-        if let head { args += ["-p", head] }
-        guard let commit = Git.run(args, at: path, environment: extra.merging(Git.identity) { _, new in new }) else { return nil }
-        return Snapshot(commit: commit, root: root, skipped: skipped)
+        if let head = place.head { arguments += ["-p", head] }
+        let author = Git.identity.merging(["GIT_COMMITTER_DATE": "\(Int(date.timeIntervalSince1970)) +0000"]) { _, new in new }
+        let commit = Git.run(arguments, at: path, environment: extra.merging(author) { _, new in new })
+        // Git may have cleaned up a remembered tree: the next snapshot writes it again.
+        if commit == nil { SlowSnapshot.remove(place.gitDir) }
+        return commit
     }
 
     /// Runs `body` with Git writing new objects to a scratch store layered over the repository's
@@ -109,6 +212,71 @@ enum Checkpoints {
         guard let commit = snapshot(at: path, message: prompt) else { return nil }
         let name = ref(session: session, turn: turn, phase: phase)
         return Git.run(["update-ref", name, commit], at: path) != nil ? commit : nil
+    }
+
+    /// A session's turns once a boundary was recorded.
+    struct Recorded {
+        let turns: [Turn]
+        /// Nil when it was recorded; `git` also outside a repository.
+        var problem: SnapshotProblem?
+    }
+
+    /// Records a turn boundary. A start closes any turn left open (an interrupt never sends Stop),
+    /// so turns never overlap; both are the same moment, so one snapshot serves both. Nil for an
+    /// end with no turn open. The refs are listed once: what is written here is known.
+    static func record(_ phase: Phase, at path: String, session: String, prompt: String,
+                       limited most: (files: Int, bytes: Int64) = mostNew) -> Recorded? {
+        var turns = Self.turns(at: path, session: session)
+        let open = turns.last.flatMap { $0.end == nil ? $0 : nil }
+        if phase == .end, open == nil { return nil }
+        guard let place = Place(at: path) else { return Recorded(turns: turns, problem: .git) }
+        let written: WrittenTree
+        switch writeTree(at: path, place: place, limited: most) {
+        case .success(let tree): written = tree
+        case .failure(let problem): return Recorded(turns: turns, problem: problem)
+        }
+        // Whole seconds, as Git keeps them, so a turn listed later is equal to this one.
+        let date = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        func store(_ turn: Int, _ phase: Phase, _ message: String) -> String? {
+            guard let commit = Self.commit(written, at: path, place: place, message: message, date: date),
+                  Git.run(["update-ref", ref(session: session, turn: turn, phase: phase), commit], at: path) != nil else { return nil }
+            return commit
+        }
+        var problem: SnapshotProblem?
+        if let open {
+            if let end = store(open.index, .end, open.prompt) { turns[turns.count - 1].end = end } else { problem = .git }
+        }
+        if phase == .start {
+            let next = (turns.last?.index ?? 0) + 1
+            if let start = store(next, .start, prompt) {
+                turns.append(Turn(index: next, prompt: prompt.isEmpty ? emptyMessage : prompt, date: date, start: start, end: nil))
+                turns = trimmed(turns, at: path, session: session)
+            } else {
+                problem = .git
+            }
+        }
+        return Recorded(turns: turns, problem: problem)
+    }
+
+    /// How many turns an open session keeps. Weeks of heavy use; each one is two refs, which every
+    /// Git command that lists refs in the user's repository reads.
+    static let mostTurns = 200
+    /// Dropped this many at a time, so not every turn past the limit pays for it.
+    static let trimStep = 20
+
+    /// Drops the oldest turns past the limit. The newest, open or not, and the undo point stay.
+    private static func trimmed(_ turns: [Turn], at path: String, session: String) -> [Turn] {
+        guard turns.count >= mostTurns + trimStep else { return turns }
+        let old = turns.dropLast(mostTurns)
+        let refs = old.flatMap { [ref(session: session, turn: $0.index, phase: .start), ref(session: session, turn: $0.index, phase: .end)] }
+        return deleteRefs(refs, at: path) ? Array(turns.suffix(mostTurns)) : turns
+    }
+
+    /// In one go; ones that don't exist are fine.
+    private static func deleteRefs(_ refs: [String], at path: String) -> Bool {
+        guard !refs.isEmpty else { return true }
+        let input = Data(refs.map { "delete \($0)\n" }.joined().utf8)
+        return Git.run(["update-ref", "--stdin"], at: path, input: input) != nil
     }
 
     // MARK: - Reading
@@ -194,7 +362,7 @@ enum Checkpoints {
             return only.map { allowed in list.filter(allowed.contains) } ?? list
         }
         guard let gitDir = Git.run(["rev-parse", "--absolute-git-dir"], at: path) else { return .failure(.notARepository) }
-        let index = (gitDir as NSString).appendingPathComponent("kuronami-restore-\(UUID().uuidString)")
+        let index = (gitDir as NSString).appendingPathComponent("\(temporaryRestore)\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(atPath: index) }
         let environment = ["GIT_INDEX_FILE": index]
         // Not in the checkpoint: made since, unless it was there and too large to save.
@@ -285,14 +453,15 @@ enum Checkpoints {
     /// Deletes a session's checkpoints (when it's closed or its worktree archived).
     static func prune(at path: String, session: String) {
         // The undo scope sits in the git dir of whichever checkout restored: this one's, or
-        // the main repository's when `path` is a worktree.
-        for flag in ["--absolute-git-dir", "--git-common-dir"] {
-            if let gitDir = Git.run(["rev-parse", "--path-format=absolute", flag], at: path) {
-                try? FileManager.default.removeItem(atPath: undoScopeFile(gitDir: gitDir, session: session))
-            }
+        // the main repository's when `path` is a worktree. What snapshots there learned goes too:
+        // nothing may refer to those objects now. An agent still at work there hashes once more.
+        let folders = Git.run(["rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"], at: path) ?? ""
+        for gitDir in Set(folders.split(separator: "\n").map(String.init)) {
+            let files = [undoScopeFile(gitDir: gitDir, session: session)] + learned.map { (gitDir as NSString).appendingPathComponent($0) }
+            for file in files { try? FileManager.default.removeItem(atPath: file) }
         }
         guard let listing = Git.run(["for-each-ref", "--format=%(refname)", prefix(session: session)], at: path) else { return }
-        for name in listing.split(separator: "\n") { _ = Git.run(["update-ref", "-d", String(name)], at: path) }
+        _ = deleteRefs(listing.split(separator: "\n").map(String.init), at: path)
     }
 
     /// Paths (from the repository root) that differ between two commits. NUL-separated, so Git
@@ -339,7 +508,7 @@ enum Git {
 
     /// Output (trimmed unless `trim` is false), or nil when Git fails.
     static func run(_ arguments: [String], at path: String, environment extra: [String: String] = [:],
-                    trim: Bool = true, timeout: TimeInterval = 30) -> String? {
+                    input: Data? = nil, trim: Bool = true, timeout: TimeInterval = 30) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.qualityOfService = .utility
@@ -351,7 +520,7 @@ enum Git {
         environment["GIT_OPTIONAL_LOCKS"] = "0"
         environment.merge(extra) { _, new in new }
         process.environment = environment
-        guard let result = try? ChildProcess.run(process, timeout: timeout), result.succeeded else { return nil }
+        guard let result = try? ChildProcess.run(process, input: input, timeout: timeout), result.succeeded else { return nil }
         let text = String(decoding: result.output, as: UTF8.self)
         return trim ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
     }

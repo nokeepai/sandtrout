@@ -22,6 +22,48 @@ final class MemoryGrowthTests: XCTestCase {
         XCTAssertNil(ScrollbackCap.cappedLimit(configText: ""))
     }
 
+    func testValuesAreReadAsGhosttyReadsThem() {
+        XCTAssertNotNil(ScrollbackCap.cappedLimit(configText: "scrollback-limit = \"50000000\""), "quoted")
+        XCTAssertNotNil(ScrollbackCap.cappedLimit(configText: "scrollback-limit = 0x5F5E100"))
+        XCTAssertNil(ScrollbackCap.cappedLimit(configText: "scrollback-limit = 100000000\nscrollback-limit ="), "back to the default")
+        // Ghostty has no trailing comments: it refuses the value and keeps the one before.
+        XCTAssertNil(ScrollbackCap.cappedLimit(configText: "scrollback-limit = 100000000 # lots"))
+        XCTAssertNotNil(ScrollbackCap.cappedLimit(configText: "scrollback-limit = 100000000\nscrollback-limit = 5000 # less"))
+    }
+
+    /// Lays `files` out in a folder of their own; the first is the config Ghostty starts from.
+    private func configText(_ files: [(name: String, text: String)]) throws -> String {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tako-config-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for file in files {
+            let url = folder.appendingPathComponent(file.name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try file.text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        return ScrollbackCap.configText(startingAt: [folder.appendingPathComponent(files[0].name)], home: folder.appendingPathComponent("home"))
+    }
+
+    func testTheCapHoldsForIncludedFiles() throws {
+        let nested = try configText([("config", "config-file = more/a.conf\nscrollback-limit = 1000"),
+                                     ("more/a.conf", "config-file = ?\"b.conf\"\nconfig-file = ?missing.conf"),
+                                     ("more/b.conf", "\u{FEFF}scrollback-limit = 100000000")])
+        XCTAssertEqual(ScrollbackCap.cappedLimit(configText: nested), ScrollbackCap.maxBytes, "an included file loads after the one that names it")
+        let home = try configText([("config", "config-file = ~/x.conf"), ("home/x.conf", "scrollback-limit = 100000000")])
+        XCTAssertNotNil(ScrollbackCap.cappedLimit(configText: home))
+        let lower = try configText([("config", "scrollback-limit = 100000000\nconfig-file = a"), ("a", "scrollback-limit = 2000000")])
+        XCTAssertNil(ScrollbackCap.cappedLimit(configText: lower), "theirs is lower in the end")
+        let dropped = try configText([("config", "config-file = a\nconfig-file ="), ("a", "scrollback-limit = 100000000")])
+        XCTAssertNil(ScrollbackCap.cappedLimit(configText: dropped), "never loaded")
+        let droppedLater = try configText([("config", "config-file = a\nconfig-file = b"), ("a", "config-file =\nconfig-file = c"),
+                                           ("b", "scrollback-limit = 1000"), ("c", "scrollback-limit = 100000000")])
+        XCTAssertNotNil(ScrollbackCap.cappedLimit(configText: droppedLater), "one named after the list was cleared still loads")
+    }
+
+    func testFilesThatIncludeEachOtherLoadOnce() throws {
+        let text = try configText([("config", "config-file = a"), ("a", "config-file = b\nscrollback-limit = 1"), ("b", "config-file = a\nscrollback-limit = 2")])
+        XCTAssertEqual(text.components(separatedBy: "scrollback-limit").count - 1, 2)
+    }
+
     // MARK: - Closed sessions
 
     @MainActor
