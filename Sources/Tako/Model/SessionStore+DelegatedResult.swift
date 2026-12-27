@@ -62,10 +62,12 @@ struct WorkFacts: Equatable {
 
     static let listed = 30
 
-    static func read(at path: String, base: String?) -> WorkFacts {
+    /// `since`: a reading of the folder from after that moment will do, if nothing changed since.
+    static func read(_ target: WorkspaceStats.Target, since: TimeInterval? = nil) -> WorkFacts {
+        let path = target.path
         guard FileManager.default.fileExists(atPath: path) else { return WorkFacts() }
         guard let branch = Review.currentBranch(at: path) else { return WorkFacts(folder: path) }
-        return WorkFacts(branch: branch, folder: path, files: Review.fileDiffs(at: path, base: base).map(\.path))
+        return WorkFacts(branch: branch, folder: path, files: WorkspaceStats.shared.changedPaths(target, since: since))
     }
 
     var line: String {
@@ -112,9 +114,10 @@ extension SessionStore {
         // Not while interrupted: that long a hold would keep the parent's wait open for nothing. One
         // being moved to another account comes back idle, which isn't an answer to that wait.
         child.delegatedReport.isDue = !interrupted || child.stateSource == "move"
+        let settledAt = WorkspaceStats.shared.now
         DispatchQueue.main.asyncAfter(deadline: .now() + (interrupted ? Self.interruptedDelay : Self.resultSettleDelay)) { [weak self, weak child] in
             guard let self, let child else { return }
-            self.delegatedResultDue(child, turn: result.number)
+            self.delegatedResultDue(child, turn: result.number, settledAt: settledAt)
         }
     }
 
@@ -146,18 +149,18 @@ extension SessionStore {
         return true
     }
 
-    func delegatedResultDue(_ child: TerminalSession, turn: Int) {
+    func delegatedResultDue(_ child: TerminalSession, turn: Int, settledAt: TimeInterval) {
         guard restsOn(turn, child), let result = child.turnLog.last, isWorthReporting(result.status, of: child) else {
             return delegatedReportOff(child)
         }
-        let path = child.spec.workPath, base = child.spec.baseBranch, isCloud = child.spec.isCloud, spec = child.spec
+        let target = WorkspaceStats.Target(child.spec), isCloud = child.spec.isCloud, spec = child.spec
         Task { @MainActor [weak self, weak child] in
             // A cloud agent's files are on its box, not at this path here.
             let facts: WorkFacts
             if isCloud {
                 facts = await CloudSessions.active?.workFacts(for: spec) ?? WorkFacts(branch: spec.worktreeBranch, isOnBox: true)
             } else {
-                facts = await Task.detached(priority: .userInitiated) { WorkFacts.read(at: path, base: base) }.value
+                facts = await Task.detached(priority: .userInitiated) { WorkFacts.read(target, since: settledAt) }.value
             }
             guard let self, let child else { return }
             // The latest word on the turn: a limit can come to light while Git ran.

@@ -338,9 +338,11 @@ extension SessionStore {
         let target = WorkspaceStats.Target(session.spec)
         let turn = OwnChanges.Turn(ownFolder: session.spec.isWorktree, edited: session.editedThisTurn,
                                    fromMessage: session.turnIsMessage, checkpointed: AppSettings.checkpointsEnabled)
+        // Sumi's reading of this same finish, taken while the checkpoint is made, will do.
+        let asked = WorkspaceStats.shared.now
         // Behind the turn's closing checkpoint, which shares this queue.
         checkpointQueue(for: session).async {
-            let stat = WorkspaceStats.shared.reading(target, fresh: true).diff
+            let stat = WorkspaceStats.shared.reading(target, since: asked).diff
             let changed = turnEnded && OwnChanges.happened(in: turn, at: path, session: id)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

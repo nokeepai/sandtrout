@@ -32,6 +32,10 @@ struct GitPlace: Equatable {
 /// What `lstat` says about a file. Any edit, replacement or touch changes it.
 struct FileStamp: Equatable {
     private let inode: UInt64, size: Int64, modified: [Int], changed: [Int]
+    /// Not a link, a folder or a device.
+    let isRegular: Bool
+
+    var changedAt: Date { Date(timeIntervalSince1970: TimeInterval(changed[0]) + TimeInterval(changed[1]) / 1_000_000_000) }
 
     /// Nil when there is no such file.
     init?(_ path: String) {
@@ -42,6 +46,7 @@ struct FileStamp: Equatable {
         modified = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec]
         // Also moves when the times are put back (cp -p, touch -r) or the mode changes.
         changed = [info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+        isRegular = info.st_mode & S_IFMT == S_IFREG
     }
 }
 
