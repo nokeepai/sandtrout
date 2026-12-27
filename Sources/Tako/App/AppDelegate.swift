@@ -41,8 +41,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         sweepLastRun()
         TerminalSessionFactory.store = store
         startHookServer()
-        AgentIntegration.install()
-        Task { await ChannelsMigration.runIfNeeded() }
+        // After the hook listener, whose port goes into the files.
+        AgentIntegration.installInBackground { [weak self] in
+            self?.integrationInstalled = true
+            self?.restoreWhenReady()
+            Task { await ChannelsMigration.runIfNeeded() }
+        }
         NSApp.mainMenu = MainMenu.build(target: self)
 
         let controller = MainWindowController(store: store)
@@ -50,11 +54,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         controller.showWindow(nil)
         LaunchTiming.watchWindow(controller.window)
         whenDrawn(controller.window) { [weak self] in
-            self?.windowDrawn = true
-            self?.restoreWhenReady()
+            guard let self else { return }
+            self.windowDrawn = true
+            self.restoreWhenReady()
+            // Not in the window's first picture, so they don't hold it up.
+            self.statusBar = StatusBarController(store: self.store)
+            self.windowController?.buildInspector()
         }
 
-        statusBar = StatusBarController(store: store)
         startControlServer()
         Steward.shared.start(store: store)
         Steward.shared.onEscalation = { [weak store] in store?.reportToSumi($0) }
@@ -98,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     private var windowDrawn = false
+    /// The wrappers, hooks and MCP config agents start with are on disk.
+    private var integrationInstalled = false
     /// What the last run started and the sweep couldn't stop; nil until the sweep is done.
     private var oldCopies: OldCopies?
     private var restoring = false
@@ -123,11 +132,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Restores once the window is on screen and the sweep has stopped what the last run left, so
-    /// a resumed agent or server never overlaps its old copy (same conversation, same worktree
-    /// lock, same port). Then collects what closed sessions left behind.
+    /// Restores once the window is on screen, what agents start with is installed and the sweep has
+    /// stopped what the last run left, so a resumed agent or server never overlaps its old copy (same
+    /// conversation, same worktree lock, same port). Then collects what closed sessions left behind.
     private func restoreWhenReady() {
-        guard windowDrawn, let oldCopies, !restoring else { return }
+        guard windowDrawn, integrationInstalled, let oldCopies, !restoring else { return }
         restoring = true
         let store = self.store
         Task { @MainActor in

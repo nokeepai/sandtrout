@@ -17,6 +17,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private var sidebarItem: NSSplitViewItem?
     private var inspectorItem: NSSplitViewItem?
+    /// The inspector's backing until `buildInspector` fills it.
+    private var emptyInspector: NSViewController?
     /// The sidebar's and inspector's backings, which carry the theme's pane fill.
     private var paneBackings: [NSView] = []
     private let canvas = InkCanvas()
@@ -170,9 +172,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         detailItem.minimumThickness = 420
         split.addSplitViewItem(detailItem)
 
-        let inspectorHost = NSHostingController(rootView: InspectorView(store: store, actions: actions))
-        inspectorHost.sizingOptions = []
-        let inspector = NSSplitViewItem(inspectorWithViewController: backed(inspectorHost))
+        let inspectorBacking = backing()
+        emptyInspector = inspectorBacking
+        let inspector = NSSplitViewItem(inspectorWithViewController: inspectorBacking)
         inspector.minimumThickness = 340
         inspector.maximumThickness = 640
         inspector.canCollapse = true
@@ -190,10 +192,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Wraps a view controller's view in a backing that carries the theme's pane fill.
     private func backed(_ child: NSViewController) -> NSViewController {
+        let wrapper = backing()
+        fill(wrapper, with: child)
+        return wrapper
+    }
+
+    private func backing() -> NSViewController {
         let wrapper = NSViewController()
         let effect = NSView()
         effect.wantsLayer = true
         paneBackings.append(effect)
+        wrapper.view = effect
+        return wrapper
+    }
+
+    private func fill(_ wrapper: NSViewController, with child: NSViewController) {
+        let effect = wrapper.view
         wrapper.addChild(child)
         child.view.translatesAutoresizingMaskIntoConstraints = false
         effect.addSubview(child.view)
@@ -203,8 +217,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             child.view.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
             child.view.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
         ])
-        wrapper.view = effect
-        return wrapper
+    }
+
+    /// The inspector starts collapsed, so its contents are made once the window is on screen, or
+    /// when it is first opened if that comes sooner.
+    func buildInspector() {
+        guard let wrapper = emptyInspector else { return }
+        emptyInspector = nil
+        let host = NSHostingController(rootView: InspectorView(store: store, actions: actions))
+        host.sizingOptions = []
+        fill(wrapper, with: host)
     }
 
     func showSidebar() {
@@ -243,11 +265,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func toggleInspector() {
         guard let inspectorItem else { return }
+        buildInspector()
         if Motion.reduced { inspectorItem.isCollapsed.toggle() }
         else { inspectorItem.animator().isCollapsed.toggle() }
     }
 
     func showInspector(for session: TerminalSession, tab: InspectorTab = .changes) {
+        buildInspector()
         store.select(session)
         store.inspectorTab = tab
         if inspectorItem?.isCollapsed == true {
