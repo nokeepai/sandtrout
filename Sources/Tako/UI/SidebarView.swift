@@ -10,6 +10,7 @@ struct SidebarView: View {
     @State private var showsClosed = false
 
     var body: some View {
+        let helpers = SidebarHelpers(store: store, actions: actions)
         VStack(spacing: 0) {
             SidebarTopBar(toggle: actions.toggleSidebar)
             Composer(place: ComposerPlace(store), actions: actions)
@@ -34,12 +35,19 @@ struct SidebarView: View {
                             ForEach(project.agents) { session in
                                 AgentRow(session: session, store: store, actions: actions)
                                     .id(session.id)
+                                HelpersLine(session: session, tree: helpers)
                                 ForEach(store.chromeHelpers(ownedBy: session)) { helper in
                                     AgentRow(session: helper, store: store, actions: actions).id(helper.id).padding(.leading, Space.l)
                                 }
                                 ForEach(store.browsers(ownedBy: session)) { browser in
                                     UtilityRow(session: browser, store: store, actions: actions, nested: true).id(browser.id)
                                 }
+                            }
+                        }
+                        if !helpers.orphans.isEmpty {
+                            header("Subagents", count: helpers.orphans.count)
+                            ForEach(helpers.orphans) { child in
+                                SubagentRow(session: child, tree: helpers, last: true)
                             }
                         }
                         if !store.looseBrowsers.isEmpty {
@@ -256,7 +264,6 @@ struct AgentRow: View {
                 ChromeHelperStrip(session: session, helpers: store.chromeHelpers)
             }
             .padding(.leading, Size.avatar + Space.s)
-            HelpersLine(session: session)
         }
         .modifier(RowChrome(selected: selected, waiting: session.state.needsAttention, press: RowPress(session: session, store: store)))
         .contextMenu {
@@ -492,67 +499,9 @@ struct StateLabel: View {
     }
 }
 
-/// A muted "▸ 2 helpers" with a live spinner; opened, a rail hangs off the avatar's column with
-/// one tick and one leaf per helper.
-private struct HelpersLine: View {
-    @ObservedObject var session: TerminalSession
-    @State private var open = false
-
-    var body: some View {
-        let helpers = session.helpers
-        if !helpers.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                Button { open.toggle() } label: {
-                    HStack(spacing: Space.xs + 1) {
-                        Text("\(open ? "▾" : "▸") \(helpers.count) helper\(helpers.count == 1 ? "" : "s")")
-                        BrailleSpinner()
-                    }
-                    .font(Typeface.caption)
-                    .foregroundStyle(Tone.muted)
-                    .lineLimit(1)
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, Size.avatar + Space.s)
-                .help(summary(helpers))
-                .accessibilityLabel("\(helpers.count) helper\(helpers.count == 1 ? "" : "s"), \(open ? "shown" : "hidden")")
-                if open {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(helpers.enumerated()), id: \.element.id) { index, helper in
-                                HStack(spacing: Space.xs + 1) {
-                                    HelperRail(last: index == helpers.count - 1)
-                                        .stroke(Tone.hairline, lineWidth: Size.hairline)
-                                        .frame(width: Size.avatar + Space.s - Space.xs)
-                                    BrailleSpinner()
-                                    Text(helper.type).lineLimit(1).truncationMode(.tail)
-                                    Spacer(minLength: Space.xs)
-                                    Text(elapsed(since: helper.startedAt, now: context.date)).monospacedDigit()
-                                }
-                                .font(Typeface.caption)
-                                .foregroundStyle(Tone.muted)
-                                .padding(.vertical, 2)
-                                .padding(.leading, Space.xs)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// "general-purpose ×2, Explore", for the tooltip.
-    private func summary(_ helpers: [Helper]) -> String {
-        var counts: [(type: String, n: Int)] = []
-        for helper in helpers {
-            if let i = counts.firstIndex(where: { $0.type == helper.type }) { counts[i].n += 1 } else { counts.append((helper.type, 1)) }
-        }
-        return counts.map { $0.n > 1 ? "\($0.type) ×\($0.n)" : $0.type }.joined(separator: ", ")
-    }
-}
-
 /// One leaf's piece of the rail: the vertical line down the avatar's column (stopping at the tick
 /// on the last leaf) and a short horizontal tick to the leaf.
-private struct HelperRail: Shape {
+struct HelperRail: Shape {
     let last: Bool
 
     func path(in rect: CGRect) -> Path {
@@ -568,7 +517,7 @@ private struct HelperRail: Shape {
 
 /// What an agent is blocked on, with the answer right there. A plan in plan mode is shown as a
 /// plan, with approving it as the primary action.
-private struct ApprovalStrip: View {
+struct ApprovalStrip: View {
     @ObservedObject var session: TerminalSession
     let store: SessionStore
     let actions: SessionActions
@@ -590,7 +539,7 @@ private struct ApprovalStrip: View {
                 QuestionCard(session: session, store: store, question: question)
             } else {
                 // The row speaks the request and carries these buttons as its own named actions.
-                permissionCard.accessibilityHidden(true)
+                permissionCard.accessibilityHidden(!session.spec.isSubagent)
             }
         }
     }
@@ -614,7 +563,7 @@ private struct ApprovalStrip: View {
                     .fixedSize(horizontal: false, vertical: true)
                 // Read off the agent's screen or its notice, which can say less than it is asking.
                 if !TerminalSession.isUsersOwn(session.state.detail ?? "") {
-                    ShowMoreButton(title: "Only the terminal shows the whole request") { store.select(session) }
+                    ShowMoreButton(title: "Only the terminal shows the whole request") { store.openTerminal(session) }
                 }
             }
             HStack(spacing: Space.xs) {
@@ -631,7 +580,7 @@ private struct ApprovalStrip: View {
                     } else {
                         Button(store.alwaysRuleText(for: session).map { "Always Allow \($0)" } ?? "Always Allow (Claude's Suggested Scope)") { answer(.always) }
                     }
-                    Button("Show Terminal") { store.select(session) }
+                    Button("Show Terminal") { store.openTerminal(session) }
                 } label: {
                     Image(systemName: "ellipsis").font(Typeface.caption.weight(.semibold)).foregroundStyle(Tone.muted)
                 }
@@ -726,12 +675,12 @@ private struct QuestionCard: View {
             ForEach(Array(item.options.enumerated()), id: \.offset) { index, option in
                 QuestionOptionRow(number: index + 1, title: option.label, detail: option.description) { choose(index) }
             }
-            QuestionOptionRow(number: nil, title: "Type something…", detail: nil, muted: true) { store.select(session) }
+            QuestionOptionRow(number: nil, title: "Type something…", detail: nil, muted: true) { store.openTerminal(session) }
         }
     }
 
     private func terminalButton(_ title: String) -> some View {
-        Button(title) { store.select(session) }
+        Button(title) { store.openTerminal(session) }
             .buttonStyle(.secondaryAction)
             .help("Show the terminal to answer there")
     }
@@ -742,7 +691,7 @@ private struct QuestionCard: View {
             case .success: error = nil
             case .failure(let failure):
                 error = failure.description
-                store.select(session)
+                store.openTerminal(session)
             }
         }
     }
@@ -1388,6 +1337,9 @@ struct SessionMenu: View {
 
     var body: some View {
         if session.kind.isAgent {
+            if session.spec.delegatedBy != nil, !session.isDetached {
+                Button("Show as Subagent") { session.store?.presentHelper(session, as: .subagent) }
+            }
             Button("Review Changes") { actions.review(session) }
             if session.kind == .claude {
                 Button("Fork Conversation") { _ = session.store?.fork(session) }

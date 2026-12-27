@@ -31,6 +31,11 @@ extension TerminalSession {
 }
 
 extension SessionStore {
+    func openTerminal(_ session: TerminalSession) {
+        if session.spec.isSubagent { presentHelper(session, as: .terminal) }
+        else { select(session) }
+    }
+
     func busyHelpers(of parent: TerminalSession) -> [UUID] {
         let live = sessions.filter {
             $0.spec.isSubagent && $0.spec.delegatedBy?.session == parent.id && ($0.helperPhase.busy || $0.delegatedReport.isDue)
