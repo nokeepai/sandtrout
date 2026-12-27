@@ -180,7 +180,7 @@ final class SleepTests: XCTestCase {
         check("at work", { api.apply(.processStarted, source: "test", force: .working) }, undo: { api.apply(.processStarted, source: "test", force: .idle) })
         check("a message in the channel", { store.channelInbox[api.id] = [AgentMessage(text: "hi", from: nil)] }, undo: { store.channelInbox = [:] })
         check("another agent waits for it", {
-            store.agentTools.waits[UUID()] = AgentWait(target: api.id, caller: front.id, goal: .output, regex: nil, seen: [], reply: { _ in })
+            store.agentTools.waits[UUID()] = AgentWait(target: api.id, caller: front.id, goal: .output, watch: nil, reply: { _ in })
         }, undo: { store.agentTools.waits = [:] })
         check("Sumi waits for it", { store.sumiWatches[api.id] = "then review" }, undo: { store.sumiWatches = [:] })
         check("its parent waits for the result", { api.spec.delegatedBy = Delegator(session: front.id, label: "front") },
