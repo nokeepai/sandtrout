@@ -661,4 +661,44 @@ final class CloudSafetyTests: XCTestCase {
         StartPermit(cloud: true, mayStartBox: true).apply(to: &spec)
         XCTAssertTrue(sessions.launchLine(for: spec, resume: false, task: nil).hasSuffix(" start\n"))
     }
+
+    /// With the last cloud pane closed nothing of it is watched any longer, and a box that still runs
+    /// is stopped all the same.
+    func testNothingIsWatchedWithoutCloudAgentsAndTheirBoxIsStillStopped() async throws {
+        let repo = home.appendingPathComponent("atlas").path
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        for arguments in [["init", "-q"], ["remote", "add", "origin", "https://github.com/o/r.git"]] { XCTAssertNotNil(runGit(["-C", repo] + arguments)) }
+        _ = runGit(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"])
+        // Left running by the last Tako, at a price that is over any day's limit within a second.
+        let key = CloudProject(root: home.path, name: home.lastPathComponent).key, box = "bx_abcd2345"
+        var ledger = BoxLedger()
+        ledger.open(box: box, project: key, until: Date().addingTimeInterval(1200), multiplier: 100_000_000, now: Date().addingTimeInterval(-60))
+        try JSONEncoder().encode(ledger).write(to: CloudSessions.directory.appendingPathComponent(CloudFile.usage))
+        try JSONEncoder().encode([key: BoxRecord(boxID: box, bootstrapVersion: nil)]).write(to: CloudSessions.directory.appendingPathComponent(CloudFile.boxes))
+
+        let provider = FakeBoxProvider()
+        let sessions = CloudSessions(provider: provider)
+        XCTAssertFalse(sessions.isWatching)
+        var spec = LaunchSpec(label: "api", kind: .codex, cwd: repo)
+        registered.append(spec.id)
+        StartPermit(cloud: true, mayStartBox: false).apply(to: &spec)
+        _ = sessions.launchLine(for: spec, resume: false, task: nil)
+        XCTAssertTrue(sessions.isWatching)
+        sessions.sessionClosed(spec)
+        sessions.tick([])
+        XCTAssertFalse(sessions.isWatching)
+        let deadline = Date().addingTimeInterval(20)
+        while provider.count("stop \(box)") == 0, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(provider.count("stop \(box)"), 1)
+        XCTAssertFalse(sessions.isWatching)
+
+        // The next one is watched again, for as long as it is open.
+        _ = sessions.launchLine(for: spec, resume: false, task: nil)
+        XCTAssertTrue(sessions.isWatching)
+        sessions.tick([])
+        XCTAssertTrue(sessions.isWatching)
+        sessions.sessionClosed(spec)
+        sessions.tick([])
+        XCTAssertFalse(sessions.isWatching)
+    }
 }

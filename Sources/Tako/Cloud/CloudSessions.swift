@@ -199,6 +199,8 @@ final class CloudSessions {
         for suffix in [".pid", ".attached"] {
             try? FileManager.default.removeItem(at: sessionsDir.appendingPathComponent(id.uuidString + suffix))
         }
+        // Left there while nobody was watching.
+        try? FileManager.default.removeItem(at: requestsDir.appendingPathComponent(id.uuidString))
     }
 
     private func install() throws {
@@ -215,8 +217,26 @@ final class CloudSessions {
 
     // MARK: - Attach requests
 
+    var isWatching: Bool { sweepTimer != nil }
+
+    /// For panes and links alone. What stops boxes and takes sign-ins off them is `tick`, which the
+    /// app's own process poll calls whether this runs or not.
+    private var needsWatching: Bool {
+        !cloudIDs.isEmpty || !links.isEmpty || !starting.isEmpty || !early.isEmpty || !handling.isEmpty || !preparing.isEmpty
+    }
+
+    private func stopWatching() {
+        watcher?.cancel()
+        watcher = nil
+        sweepTimer?.invalidate()
+        sweepTimer = nil
+        pollTimer?.invalidate()
+        pollTimer = nil
+        routes.stopWatchingNetwork()
+    }
+
     private func startWatching() {
-        guard watcher == nil else { return }
+        guard !isWatching else { return }
         let fd = open(requestsDir.path, O_EVTONLY)
         if fd >= 0 {
             let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
@@ -233,6 +253,7 @@ final class CloudSessions {
             MainActor.assumeIsolated { self?.pollPanes() }
         }
         observeSleep()
+        routes.watchNetwork()
         sweepRequests()
     }
 
@@ -625,6 +646,8 @@ final class CloudSessions {
             TerminalSessionFactory.store?.chromeHelpers.linkDropped(self.agents(onBox: boxID))
         }
         links[endpoint.boxID] = link
+        // Its last agent may have been closed since this start began.
+        startWatching()
         link.start()
     }
 
@@ -825,6 +848,7 @@ final class CloudSessions {
         }
         for key in preparing.keys { activity[key] = BoxActivity(hasPanes: true, working: true, lastSign: now) }
         workingProjects = Set(activity.filter(\.value.working).keys)
+        if isWatching, !needsWatching { stopWatching() }
         finishStarts(now: now)
         guard !tickInFlight, now.timeIntervalSince(lastTick) >= 60 else { return }
         lastTick = now
@@ -964,7 +988,6 @@ final class CloudSessions {
     private func observeSleep() {
         guard !observingSleep else { return }
         observingSleep = true
-        routes.watchNetwork()
         // Quitting ends the tunnels; otherwise they outlive Tako and hold the boxes' ports.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.links.values.forEach { $0.stop() } }

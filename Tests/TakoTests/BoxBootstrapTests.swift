@@ -409,6 +409,162 @@ final class BoxBootstrapTests: XCTestCase {
         XCTAssertTrue(BoxBootstrap.notes(in: result.output).contains { $0.contains("(no answer within 10 seconds), so the agent starts from the box's older copy of main") }, result.output)
     }
 
+    // MARK: - What a start fetches
+
+    /// An origin with real git behind the box's, whose calls are logged, and a box that has its clone.
+    private func realClone() throws -> URL {
+        let origin = root.appendingPathComponent("origin")
+        try onOrigin("git init -q -b main . && echo hi > file && git add . && git commit -q -m first")
+        stub("git", #"echo "git $* signed=${GIT_CONFIG_VALUE_0:+yes} claude=${CLAUDE_CODE_OAUTH_TOKEN:+yes}" >> "$LOG"; exec /usr/bin/git "$@""#)
+        XCTAssertEqual(try start("first", origin, base: "main").status, 0)
+        return origin
+    }
+
+    @discardableResult
+    private func onOrigin(_ script: String) throws -> String {
+        let origin = root.appendingPathComponent("origin")
+        try FileManager.default.createDirectory(at: origin, withIntermediateDirectories: true)
+        let env = ["HOME": home.path, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"]
+        let result = try execute(["/bin/sh", "-c", "cd \"$1\" && " + script, "sh", origin.path], env: env, stdin: "", stubs: false)
+        XCTAssertEqual(result.status, 0, result.output)
+        return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Another agent with a worktree of its own; the log then holds this start's calls alone.
+    private func start(_ name: String, _ origin: URL, base: String?, extra: [String: String] = [:]) throws -> (status: Int32, output: String) {
+        try? FileManager.default.removeItem(at: log)
+        var next = plan
+        (next.repoURL, next.tmuxSession, next.worktreePath) = (origin.path, "tako-\(name)", ".tako/worktrees/\(name)")
+        (next.worktreeBranch, next.worktreeBase) = ("ht/\(name)", base)
+        let secrets = ["GH_TOKEN": "gho_abc123", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-xyz"]
+        return try run(env: BoxBootstrap.environment(for: next, secrets: secrets).merging(extra) { $1 }, stdin: "")
+    }
+
+    private func fetches() -> [String] {
+        ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init).filter { $0.contains(" fetch ") }
+    }
+
+    private var onDisk: URL { home.appendingPathComponent("work/web/.git/tako-fetched") }
+    private var inRAM: URL { shm.appendingPathComponent("tako-fetched-web") }
+    private func written(_ url: URL) -> Int { (try? String(contentsOf: url, encoding: .utf8)).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? 0 }
+
+    /// Everything was fetched long ago.
+    private func age() throws {
+        for url in [onDisk, inRAM] { try "1000\n".write(to: url, atomically: true, encoding: .utf8) }
+        try? FileManager.default.removeItem(at: onDisk.appendingPathExtension("of"))
+    }
+
+    private func waitForTheRest() throws {
+        let deadline = Date().addingTimeInterval(20)
+        while written(onDisk) <= 1000 {
+            guard Date() < deadline else { return XCTFail("the rest was never fetched: \(fetches())") }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+
+    private func inClone(_ arguments: String...) throws -> String {
+        try execute(["/usr/bin/git", "-C", home.appendingPathComponent("work/web").path] + arguments, env: ["HOME": home.path], stdin: "", stubs: false)
+            .output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func testAStartWaitsForItsOwnBranchAndTheRestFollows() throws {
+        let origin = try realClone()
+        let newest = try onOrigin("echo more >> file && git commit -q -a -m second && git branch other && git tag v1 && git rev-parse HEAD")
+        try age()
+        let result = try start("a", origin, base: "main")
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(fetches().first?.contains("fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main"), true, "\(fetches())")
+        XCTAssertEqual(try inClone("rev-parse", "ht/a"), newest, "it starts from what GitHub has now")
+        try waitForTheRest()
+        XCTAssertEqual(try inClone("rev-parse", "origin/other"), newest)
+        XCTAssertEqual(try inClone("rev-parse", "v1"), newest)
+        let calls = fetches()
+        XCTAssertEqual(calls.count, 2, "\(calls)")
+        XCTAssertTrue(calls[1].contains("fetch -q origin signed=yes claude="), "\(calls)")
+        XCTAssertTrue(calls[1].hasSuffix("claude="), "the job that stays has GitHub's sign-in and no other: \(calls)")
+
+        // Within the minute there is nothing to ask for.
+        XCTAssertEqual(try start("b", origin, base: "main").status, 0)
+        XCTAssertEqual(fetches(), [])
+    }
+
+    /// One branch being new says nothing of another.
+    func testAnotherBranchIsFetchedAlsoWithinTheMinute() throws {
+        let origin = try realClone()
+        try onOrigin("git branch other")
+        try age()
+        // The rest is still being fetched, as far as the next agent can tell.
+        stub("setsid", "exit 0")
+        XCTAssertEqual(try start("a", origin, base: "main").status, 0)
+        XCTAssertEqual(try start("b", origin, base: "main").status, 0)
+        XCTAssertEqual(fetches(), [])
+        let newest = try onOrigin("git checkout -q other && echo more >> file && git commit -q -a -m second && git rev-parse HEAD")
+        XCTAssertEqual(try start("c", origin, base: "other").status, 0)
+        XCTAssertEqual(fetches().filter { $0.contains("+refs/heads/other:") }.count, 1, "\(fetches())")
+        XCTAssertEqual(try inClone("rev-parse", "ht/c"), newest)
+    }
+
+    func testWhatIsNoBranchOnGitHubIsLookedForInAllOfIt() throws {
+        let origin = try realClone()
+        let commit = try onOrigin("git checkout -q -b topic && echo more >> file && git commit -q -a -m second && git rev-parse HEAD")
+        try age()
+        let exact = try start("a", origin, base: commit)
+        XCTAssertEqual(exact.status, 0, exact.output)
+        XCTAssertEqual(try inClone("rev-parse", "ht/a"), commit)
+        XCTAssertEqual(fetches().map { $0.contains("fetch -q origin ") }, [true], "\(fetches())")
+
+        try age()
+        let missing = try start("b", origin, base: "gone")
+        XCTAssertEqual(missing.status, 0, missing.output)
+        XCTAssertFalse(missing.output.contains("The fetch failed"), missing.output)
+        XCTAssertTrue(BoxBootstrap.notes(in: missing.output).contains { $0.contains("branch gone isn't on GitHub") }, missing.output)
+        XCTAssertEqual(fetches().map { $0.contains("fetch -q origin ") }, [false, true], "\(fetches())")
+
+        // A move compares its commits with all that GitHub has.
+        try age()
+        XCTAssertTrue(BoxBootstrap.said("held", in: try start("c", origin, base: "main", extra: ["TAKO_HOLD": "1"]).output))
+        XCTAssertEqual(fetches().map { $0.contains("fetch -q origin ") }, [true], "\(fetches())")
+    }
+
+    func testABoxThatCameBackKnowsFromItsDiskWhatItFetched() throws {
+        let origin = try realClone()
+        try FileManager.default.removeItem(at: inRAM)
+        XCTAssertEqual(try start("a", origin, base: "main").status, 0)
+        XCTAssertEqual(fetches(), [], "the clone is seconds old")
+
+        // Long ago, or by a clock that was ahead: neither is a reason not to look.
+        for time in ["1000", "99999999999"] {
+            try? FileManager.default.removeItem(at: inRAM)
+            try? FileManager.default.removeItem(at: onDisk.appendingPathExtension("of"))
+            stub("setsid", "exit 0")
+            try time.write(to: onDisk, atomically: true, encoding: .utf8)
+            XCTAssertEqual(try start("b\(time)", origin, base: "main").status, 0)
+            XCTAssertEqual(fetches().count, 1, "\(time): \(fetches())")
+        }
+    }
+
+    func testGitGetsGitHubsSignInWithoutAskingForItAndGoesOnWithoutOneThatIsRefused() throws {
+        let origin = try realClone()
+        try age()
+        stub("setsid", "exit 0")
+        stub("git", #"""
+        echo "git $* signed=${GIT_CONFIG_VALUE_0:+yes}" >> "$LOG"
+        case "$*" in *" fetch "*) [ -z "${GIT_CONFIG_VALUE_0:-}" ] || { echo "fatal: Authentication failed for 'x'" >&2; exit 128; } ;; esac
+        exec /usr/bin/git "$@"
+        """#)
+        let result = try start("a", origin, base: "main")
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(fetches().map { $0.hasSuffix("signed=yes") }, [true, false], "\(fetches())")
+        XCTAssertFalse(result.output.contains("The fetch failed") || result.output.contains("older copy"), result.output)
+        let token = Data("x-access-token:gho_abc123".utf8).base64EncodedString()
+        let calls = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertFalse(calls.contains("gho_abc123") || calls.contains(token), "no argument has it")
+        for folder in [home.appendingPathComponent("work/web/.git"), shm] {
+            let found = try execute(["/usr/bin/grep", "-rlF", token, folder.path], env: [:], stdin: "")
+            XCTAssertEqual(found.output, "", "no file has it")
+        }
+    }
+
     // MARK: - The light script
 
     func testTheLightScriptLeavesABoxThatIsNotSetUpToTheFullOne() throws {
