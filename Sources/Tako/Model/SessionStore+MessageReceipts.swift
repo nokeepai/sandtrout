@@ -16,7 +16,7 @@ extension SessionStore {
     func messageOutcome(_ message: AgentMessage, to target: TerminalSession, _ outcome: MessageOutcome, via path: String? = nil) {
         logMessage(message, to: target, outcome, via: path)
         sentMessages.update(message.id, outcome)
-        if outcome == .delivered || outcome == .seen, let id = message.from?.id,
+        if outcome == .delivered || outcome == .seen || outcome.failure != nil, let id = message.from?.id,
            let child = sessions.first(where: { $0.id == id }), child.delegatedReport.awaitingDelivery == message.id {
             child.delegatedReport.awaitingDelivery = nil
             scheduleHelperSleep(child)

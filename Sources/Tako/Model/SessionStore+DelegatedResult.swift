@@ -229,7 +229,8 @@ extension SessionStore {
         if answered, session.turnLog.running { return scheduleHelperSleep(child) }
         let delivery = session.post(framed, from: MessageSender(child))
         if child.spec.isSubagent, child.spec.delegatedBy?.reported == true {
-            if delivery.outcome == .delivered && !session.submitInFlight {
+            // One that was refused has no later outcome to wait for.
+            if !delivery.accepted || (delivery.outcome == .delivered && !session.submitInFlight) {
                 child.delegatedReport.awaitingDelivery = nil
                 scheduleHelperSleep(child)
             } else {

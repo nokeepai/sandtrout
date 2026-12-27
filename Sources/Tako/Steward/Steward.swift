@@ -437,9 +437,11 @@ final class Steward: ObservableObject {
 
     /// Returns when a launch the user made may start: now if it fits, else in its turn or when
     /// they say so.
-    func waitForRoom(label: String) async {
+    func waitForRoom(label: String, onHeld: ((String) -> Void)? = nil) async {
         await withCheckedContinuation { (room: CheckedContinuation<Void, Never>) in
-            enqueueLaunch(label: label, byUser: true) { room.resume() }
+            var started = false
+            enqueueLaunch(label: label, byUser: true) { started = true; room.resume() }
+            if !started { onHeld?(launchBlocker(capped: false) ?? "others are waiting to start first") }
         }
     }
 

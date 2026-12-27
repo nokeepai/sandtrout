@@ -45,8 +45,12 @@ struct SubagentInspector: View {
             Text(session.modelInUse ?? session.spec.options?.summary ?? session.kind.displayName)
                 .font(Typeface.caption).foregroundStyle(Tone.muted)
             HStack(spacing: Space.s) {
-                Button("Stop") { problem = session.stopSubagent().error }
-                    .disabled(session.state != .working)
+                if session.isAsleep {
+                    Button("Wake") { store.wake(session) }
+                } else {
+                    Button("Stop") { problem = session.stopSubagent().error }
+                        .disabled(session.state != .working)
+                }
                 Button("Open Terminal") { store.openTerminal(session) }
                 Spacer(minLength: 0)
                 Button("Close") { actions.close(session) }

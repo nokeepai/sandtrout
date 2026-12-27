@@ -27,16 +27,27 @@ extension SessionStore {
 
     // MARK: - Launches
 
-    /// Why starting `spec` would wait now, or nil.
-    func launchHold(_ spec: LaunchSpec) async -> String? {
-        guard Steward.shared.isMemoryShort, await takesRoomHere(spec) else { return nil }
-        return Steward.shared.launchBlocker(capped: false)
+    /// Returns once there is room for `spec`, or the user said to start it anyway. `onHeld` hears
+    /// why, at most once, when it can't start right away.
+    func waitForRoom(_ spec: LaunchSpec, onHeld: ((String) -> Void)? = nil) async {
+        guard Steward.shared.isMemoryShort, await takesRoomHere(spec) else { return }
+        await Steward.shared.waitForRoom(label: spec.label, onHeld: onHeld)
     }
 
-    /// Returns once there is room for `spec`, or the user said to start it anyway.
-    func waitForRoom(_ spec: LaunchSpec) async {
-        guard Steward.shared.isMemoryShort, await takesRoomHere(spec) else { return }
-        await Steward.shared.waitForRoom(label: spec.label)
+    /// What `work` answers, or "queued: …" as soon as its launch is held for room: a script or an
+    /// agent mustn't hang on it meanwhile. `work` goes on either way.
+    func answerOnceHeld(_ work: @escaping @MainActor (_ onHeld: @escaping (String) -> Void) async -> ControlResponse) async -> ControlResponse {
+        await withCheckedContinuation { (answer: CheckedContinuation<ControlResponse, Never>) in
+            var open = true
+            func say(_ response: ControlResponse) {
+                guard open else { return }
+                open = false
+                answer.resume(returning: response)
+            }
+            Task { @MainActor in
+                say(await work { say(.success(text: "queued: \($0). \(Self.queuedLaunchHint)")) })
+            }
+        }
     }
 
     /// Sumi and the Chrome helper answer to something already going on, and a cloud agent takes

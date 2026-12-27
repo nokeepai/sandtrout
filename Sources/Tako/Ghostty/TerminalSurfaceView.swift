@@ -452,7 +452,9 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
 
     private func pushSize(_ size: NSSize) {
         guard surface != nil, size.width > 0, size.height > 0 else { return }
-        let scaled = convertToBacking(size)
+        // Outside a window there is nothing to convert by: the scale the surface was made with holds.
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let scaled = window == nil ? NSSize(width: size.width * scale, height: size.height * scale) : convertToBacking(size)
         let pixels = NSSize(width: scaled.width.rounded(), height: scaled.height.rounded())
         switch sizeGate.offer(pixels, at: ProcessInfo.processInfo.systemUptime) {
         case .skip: break

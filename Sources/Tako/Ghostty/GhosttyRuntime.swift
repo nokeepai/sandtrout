@@ -180,6 +180,7 @@ enum ScrollbackCap {
     static func configText(startingAt files: [URL], home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
         var texts: [String] = []
         var included: [URL] = []
+        var index = 0
         func load(_ file: URL) {
             // Only regular files, as in Ghostty: a pipe would hold up the launch.
             guard (try? file.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
@@ -187,14 +188,13 @@ enum ScrollbackCap {
             let text = String(decoding: data, as: UTF8.self).trimmingPrefix("\u{FEFF}")
             texts.append(String(text))
             for value in values(of: "config-file", in: String(text)) {
-                // Set to nothing, it drops the files named so far.
-                if value.isEmpty { included.removeAll() }
+                // Set to nothing, it drops the files named so far that haven't loaded yet.
+                if value.isEmpty { included.removeSubrange(index...) }
                 if let next = includedFile(value, from: file, home: home) { included.append(next) }
             }
         }
         files.forEach(load)
         var loaded: Set<String> = []
-        var index = 0
         while index < included.count {
             let file = included[index]
             index += 1

@@ -227,4 +227,62 @@ final class SubagentTests: XCTestCase {
         XCTAssertTrue(child.post("Follow up", from: nil).accepted)
         XCTAssertFalse(child.isAsleep)
     }
+
+    func testAParentStaysAwakeWhileItsHelperWorks() {
+        let f = family(.working), lead = f["lead"]
+        lead.summary = "Waiting for the helper"
+        XCTAssertFalse(f.store.canSleep(lead))
+        f["child"].apply(.processStarted, source: "test", force: .idle)
+        XCTAssertTrue(f.store.canSleep(lead))
+    }
+
+    func testAMessageThatWasRefusedNoLongerKeepsTheHelperAwake() {
+        let f = family(), child = f["child"]
+        child.spec.delegatedBy?.reported = true
+        let message = AgentMessage(text: "Done", from: MessageSender(child))
+        child.delegatedReport.awaitingDelivery = message.id
+        f.store.messageOutcome(message, to: f["lead"], .queued)
+        XCTAssertEqual(child.delegatedReport.awaitingDelivery, message.id)
+        f.store.messageOutcome(message, to: f["lead"], .dropped("it was closed"))
+        XCTAssertNil(child.delegatedReport.awaitingDelivery)
+    }
+
+    func testAHelperAsleepBeforeItsResultIsNotDone() {
+        let f = family(), child = f["child"]
+        child.summary = "Half way"
+        child.fallAsleep()
+        XCTAssertEqual(child.helperPhase, .asleep)
+        XCTAssertFalse(child.helperPhase.busy)
+        child.startsByItself = true
+        XCTAssertEqual(child.helperPhase, .queued)
+        child.startsByItself = false
+        child.spec.delegatedBy?.reported = true
+        XCTAssertEqual(child.helperPhase, .done)
+    }
+
+    func testAHelpersBrowserIsListedOnItsOwn() {
+        let f = family()
+        var spec = LaunchSpec(label: "page", kind: .browser, cwd: "/")
+        spec.owner = f["child"].id
+        TerminalSessionFactory.surfaceOverride = { _ in FakeSurface() }
+        defer { TerminalSessionFactory.surfaceOverride = nil }
+        let page = TerminalSession(spec: spec, resume: false)
+        let sessions = [f["lead"], f["child"], page]
+        XCTAssertEqual(SidebarGroups(sessions: sessions, projects: []).looseBrowsers.map(\.id), [page.id])
+    }
+
+    func testALaunchHeldForRoomAnswersOnceAndGoesOn() async {
+        let f = family()
+        let finished = expectation(description: "went on")
+        let held = await f.store.answerOnceHeld { onHeld in
+            onHeld("memory is short")
+            await Task.yield()
+            finished.fulfill()
+            return .success(text: "started")
+        }
+        XCTAssertEqual(held.text?.hasPrefix("queued: memory is short"), true)
+        await fulfillment(of: [finished], timeout: 5)
+        let free = await f.store.answerOnceHeld { _ in .success(text: "started") }
+        XCTAssertEqual(free.text, "started")
+    }
 }

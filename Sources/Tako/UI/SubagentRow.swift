@@ -47,7 +47,8 @@ struct HelpersLine: View {
             let phases = tree.phases(under: session.id)
             let waiting = phases.contains(.waiting)
             let active = !native.isEmpty || !queued.isEmpty || phases.contains(where: \.busy)
-            let open = waiting || (expanded ?? (active && count <= 3))
+            let asleep = phases.contains(.asleep)
+            let open = waiting || (expanded ?? ((active || asleep) && count <= 3))
             VStack(alignment: .leading, spacing: Space.xxs) {
                 Button { expanded = !open } label: {
                     HStack(spacing: Space.xs) {
@@ -55,6 +56,7 @@ struct HelpersLine: View {
                         if waiting { Text("Needs you").foregroundStyle(Palette.attention) }
                         else if active { BrailleSpinner() }
                         else if phases.contains(.failed) { Text("Failed").foregroundStyle(Palette.failed) }
+                        else if asleep { Text(HelperPhase.asleep.rawValue) }
                     }
                     .font(Typeface.caption)
                     .foregroundStyle(Tone.muted)
@@ -161,6 +163,7 @@ struct SubagentRow: View {
             .buttonStyle(.plain)
             .help(detail)
             .contextMenu {
+                if session.isAsleep { Button("Wake") { tree.store.wake(session) } }
                 Button("Open Terminal") { tree.store.openTerminal(session) }
                 Button("Close") { tree.actions.close(session) }
             }

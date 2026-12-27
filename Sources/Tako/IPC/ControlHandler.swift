@@ -404,19 +404,15 @@ struct ControlHandler {
             // An agent's helpers bill the same subscription it does.
             spec.account = parent.spec.account ?? AgentAccount.defaultID
         }
-        func respond(_ session: TerminalSession) {
-            var response = ControlResponse.success(text: "@\(session.label)")
-            response.session = session.info()
-            reply(response)
-        }
         let (store, select) = (self.store, isUser)
         withModel(request, for: spec, reply: reply) { spec, _ in
             Task { @MainActor in
-                // Held for room, it starts later; a script or an agent mustn't hang on it meanwhile.
-                let hold = await store.launchHold(spec)
-                if let hold { reply(.success(text: "queued: \(hold). \(SessionStore.queuedLaunchHint)")) }
-                let session = await store.launch(spec, select: select, worktree: request.worktree ?? false, task: request.text)
-                if hold == nil { respond(session) }
+                reply(await store.answerOnceHeld { onHeld in
+                    let session = await store.launch(spec, select: select, worktree: request.worktree ?? false, task: request.text, onHeld: onHeld)
+                    var response = ControlResponse.success(text: "@\(session.label)")
+                    response.session = session.info()
+                    return response
+                })
             }
         }
     }
@@ -767,11 +763,15 @@ struct ControlHandler {
             }
             if !specs.contains(where: { $0.id == spec.id }) { specs.append(spec) }
         }
+        return await store.answerOnceHeld { [store] onHeld in await Self.reopen(specs, in: store, onHeld: onHeld) }
+    }
+
+    private static func reopen(_ specs: [LaunchSpec], in store: SessionStore, onHeld: @escaping (String) -> Void) async -> ControlResponse {
         var reopened: [TerminalSession] = []
         var lines: [String] = []
         for spec in specs {
             if spec.isCloud { CloudSessions.startsNoBox(spec.id) }
-            let (opened, note) = await store.reopenExplained(spec)
+            let (opened, note) = await store.reopenExplained(spec, onHeld: onHeld)
             guard let session = opened else {
                 // The detail names the agent and why; the headline would only repeat it.
                 lines.append(note ?? store.lastError?.detail ?? "@\(spec.label) couldn't be reopened")
@@ -817,21 +817,15 @@ struct ControlHandler {
         spec.agentSessionId = id
         spec.options = AppSettings.defaultMode.map { AgentOptions(mode: $0) }
         guard store.resuming.insert(id).inserted else { return .failure("that conversation is already being resumed") }
-        let resume = { @MainActor [spec] () async -> TerminalSession in
+        return await store.answerOnceHeld { [store, spec] onHeld in
             defer { store.resuming.remove(id) }
-            let session = await store.launch(spec, resume: true, select: false)
+            let session = await store.launch(spec, resume: true, select: false, onHeld: onHeld)
             session.record(.note, "Resumed by Sumi")
             store.showOpenedBySumi([session])
-            return session
+            var response = ControlResponse.success(text: "resumed @\(session.label) in \(abbreviateHome(folder))")
+            response.session = session.info()
+            return response
         }
-        if let hold = await store.launchHold(spec) {
-            Task { @MainActor in _ = await resume() }
-            return .success(text: "queued: \(hold). \(SessionStore.queuedLaunchHint)")
-        }
-        let session = await resume()
-        var response = ControlResponse.success(text: "resumed @\(session.label) in \(abbreviateHome(folder))")
-        response.session = session.info()
-        return response
     }
 
     /// Pops terminals out of the canvas into their own windows, or puts them back.

@@ -54,6 +54,9 @@ final class MemoryGrowthTests: XCTestCase {
         XCTAssertNil(ScrollbackCap.cappedLimit(configText: lower), "theirs is lower in the end")
         let dropped = try configText([("config", "config-file = a\nconfig-file ="), ("a", "scrollback-limit = 100000000")])
         XCTAssertNil(ScrollbackCap.cappedLimit(configText: dropped), "never loaded")
+        let droppedLater = try configText([("config", "config-file = a\nconfig-file = b"), ("a", "config-file =\nconfig-file = c"),
+                                           ("b", "scrollback-limit = 1000"), ("c", "scrollback-limit = 100000000")])
+        XCTAssertNotNil(ScrollbackCap.cappedLimit(configText: droppedLater), "one named after the list was cleared still loads")
     }
 
     func testFilesThatIncludeEachOtherLoadOnce() throws {

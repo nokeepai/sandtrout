@@ -313,7 +313,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             else if session.isDetached { self?.detachedTiles.close(session) }
             else { self?.terminalArea.unmount(session) }
         }
-        store.onShowHelper = { [weak self] in self?.inspectorItem?.isCollapsed = false }
+        store.onShowHelper = { [weak self] in
+            self?.buildInspector()
+            self?.inspectorItem?.isCollapsed = false
+        }
         store.onShowSumi = { [weak self] in self?.sumiDock.open() }
         store.onShowDetached = { [weak self] session in self?.detachedTiles.show(session) }
         store.onDetach = { [weak self] session in self?.detach(session) }

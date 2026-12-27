@@ -308,7 +308,7 @@ extension SessionStore {
     /// `reopen`, and what happened to a missing folder: it is made again from its branch, or the
     /// session opens in its repository. A session that can't come back stays in the list. Git
     /// runs off the main thread, so a second click meanwhile is ignored rather than opening it twice.
-    func reopenExplained(_ spec: LaunchSpec, select: Bool = true) async -> (session: TerminalSession?, note: String?) {
+    func reopenExplained(_ spec: LaunchSpec, select: Bool = true, onHeld: ((String) -> Void)? = nil) async -> (session: TerminalSession?, note: String?) {
         // A crash right after a close leaves the session in both saved lists, and a second one
         // would run a second agent on its conversation.
         if let open = sessions.first(where: { $0.id == spec.id }) {
@@ -351,7 +351,7 @@ extension SessionStore {
             return (nil, nil)
         }
         spec.label = sessions.contains { $0.label == spec.label } ? "" : spec.label
-        let session = await launch(spec, resume: spec.canResume, select: select)
+        let session = await launch(spec, resume: spec.canResume, select: select, onHeld: onHeld)
         // Only now: until it runs again, its worktree is kept because it is in this list.
         recentlyClosed.removeAll { $0.id == spec.id }
         saveRecentlyClosed()

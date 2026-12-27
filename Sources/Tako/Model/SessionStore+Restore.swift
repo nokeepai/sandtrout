@@ -268,7 +268,10 @@ extension SessionStore {
     }
 
     private func leaveAsleep(_ agents: [TerminalSession]) {
-        for session in agents { session.startsByItself = false }
+        for session in agents {
+            session.objectWillChange.send()
+            session.startsByItself = false
+        }
         EventLog.record("memory", "left \(agents.count) restored agents asleep: memory is short", fields: ["action": "restore", "asleep": agents.count])
         persist()
     }

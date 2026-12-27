@@ -9,11 +9,10 @@ extension SessionStore {
         // A cloud agent's memory is its box's, which stops on its own.
         guard session.kind.isAgent, !session.spec.isCloud, !session.isSumi, !session.isChromeHelper, !session.isAsleep, !session.isWaking, session.cloudMove == nil,
               session.state == .idle, session.runningSubagents.isEmpty, session.backgroundShells == 0, session.pendingMessages.isEmpty, session.inputIsEmpty,
-              let id = session.spec.agentSessionId, isSafeIdentifier(id) else { return false }
+              let id = session.spec.agentSessionId, isSafeIdentifier(id), busyHelpers(of: session).isEmpty else { return false }
         if session.spec.isSubagent {
             guard session.spec.delegatedBy?.reported == true, session.delegatedReport.awaitingDelivery == nil,
-                  !session.delegatedReport.isDue, !session.signInNeeded, session.turnLog.isQuiet, !session.turnLog.running,
-                  busyHelpers(of: session).isEmpty else { return false }
+                  !session.delegatedReport.isDue, !session.signInNeeded, session.turnLog.isQuiet, !session.turnLog.running else { return false }
         }
         if session.kind.adapter?.canSleep(session.spec) == false { return false }
         // A conversation that never had a turn has nothing to resume.

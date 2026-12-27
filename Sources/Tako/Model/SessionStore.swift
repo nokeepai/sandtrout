@@ -374,9 +374,9 @@ final class SessionStore: ObservableObject {
         sessions.filter { $0.kind == .server && $0.spec.owner == agent.id }
     }
 
-    /// Sumi has no sidebar row, so its browsers are loose too.
+    /// Sumi and subagents have no sidebar row of their own for a browser, so theirs are loose too.
     var looseBrowsers: [TerminalSession] {
-        let agents = Set(sessions.filter { $0.kind.isAgent && !$0.isSumi }.map(\.id))
+        let agents = Set(sessions.filter { $0.kind.isAgent && !$0.isSumi && !$0.spec.isSubagent }.map(\.id))
         return sessions.filter { $0.kind == .browser && !($0.spec.owner.map(agents.contains) ?? false) }
     }
 
@@ -430,14 +430,16 @@ final class SessionStore: ObservableObject {
 
     /// Agents suspend while Git and workspace setup run on one background queue.
     /// Reserve addresses before suspending so a simultaneous launch or rename cannot take them.
-    /// While memory is short it waits for room first, unless the steward's queue has `admitted` it.
+    /// While memory is short it waits for room first, unless the steward's queue has `admitted` it;
+    /// `onHeld` hears why when it does.
     @discardableResult
     func launch(_ spec: LaunchSpec, resume: Bool = false, select: Bool = true, worktree: Bool = false,
-                isolateIfPossible: Bool = false, task: String? = nil, admitted: Bool = false) async -> TerminalSession {
+                isolateIfPossible: Bool = false, task: String? = nil, admitted: Bool = false,
+                onHeld: ((String) -> Void)? = nil) async -> TerminalSession {
         var spec = labeled(spec, resume: resume)
         spec.label = launchLabels.reserve(spec.label, for: spec.id, occupied: labelsInUse(excluding: spec.id, formerToo: !resume))
         defer { launchLabels.release(spec.id) }
-        if !admitted { await waitForRoom(spec) }
+        if !admitted { await waitForRoom(spec, onHeld: onHeld) }
         launchingCount += 1
         defer { launchingCount -= 1 }
         let prepared = await SessionLaunchPreparation.prepare(spec, resume: resume, worktree: worktree,
@@ -523,6 +525,8 @@ final class SessionStore: ObservableObject {
         } else {
             onSurfaceChange?(session)
             if select { self.select(session) } else { arrangementDue = true }
+            // A shell, server or browser is running from the start, so no later change reports it.
+            if !session.kind.isAgent, !restoration.isUnderWay { onStatusChange?() }
         }
         persist()
         if session.kind.isAgent, session.state == .starting { onAgentStarting?() }
@@ -990,13 +994,13 @@ struct SidebarGroups {
 
     init(sessions: [TerminalSession], projects: [(name: String, agents: [TerminalSession])]) {
         self.projects = projects
-        let agents = Set(sessions.filter { $0.kind.isAgent && !$0.isSumi }.map(\.id))
+        let agents = Set(sessions.filter { $0.kind.isAgent && !$0.isSumi && !$0.spec.isSubagent }.map(\.id))
         for session in sessions {
             if let agent = session.spec.chromeHelperFor { helpersByAgent[agent, default: []].append(session) }
             if session.kind == .browser {
                 let owner = session.spec.owner
                 if let owner { browsersByAgent[owner, default: []].append(session) }
-                // Sumi has no row, so its browsers are loose too.
+                // Sumi and subagents have no row for a browser, so theirs are loose too.
                 if !(owner.map(agents.contains) ?? false) { looseBrowsers.append(session) }
             } else if !session.kind.isAgent {
                 utilities.append(session)

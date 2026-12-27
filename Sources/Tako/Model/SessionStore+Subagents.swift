@@ -2,8 +2,10 @@ import Foundation
 
 enum HelperPhase: String {
     case queued = "Queued", working = "Working", waiting = "Needs you", done = "Done", failed = "Failed"
+    /// Asleep before its result came, so nothing more happens until it is woken.
+    case asleep = "Asleep"
 
-    var busy: Bool { self != .done && self != .failed }
+    var busy: Bool { self != .done && self != .failed && self != .asleep }
 }
 
 extension TerminalSession {
@@ -21,6 +23,7 @@ extension TerminalSession {
         case .needsInput: return .waiting
         case .failed, .exited: return .failed
         case .idle:
+            if isAsleep, spec.delegatedBy?.reported != true { return startsByItself ? .queued : .asleep }
             if !runningSubagents.isEmpty || backgroundShells > 0 || turnLog.running { return .working }
             if !queue.isEmpty || !turnLog.owed.isEmpty { return .queued }
             return .done
