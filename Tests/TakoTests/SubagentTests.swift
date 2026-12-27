@@ -229,11 +229,15 @@ final class SubagentTests: XCTestCase {
     }
 
     func testAParentStaysAwakeWhileItsHelperWorks() {
-        let f = family(.working), lead = f["lead"]
-        lead.summary = "Waiting for the helper"
-        XCTAssertFalse(f.store.canSleep(lead))
-        f["child"].apply(.processStarted, source: "test", force: .idle)
-        XCTAssertTrue(f.store.canSleep(lead))
+        for (state, sleeps) in [(AgentState.working, false), (.idle, true)] {
+            let f = family(state), lead = f["lead"]
+            lead.summary = "Waiting for the helper"
+            XCTAssertEqual(f.store.canSleep(lead), sleeps, "\(state)")
+        }
+        let f = family(), lead = f["lead"]
+        lead.summary = "Waiting for the result"
+        f["child"].delegatedReport.isDue = true
+        XCTAssertFalse(f.store.canSleep(lead), "its result is on the way")
     }
 
     func testAMessageThatWasRefusedNoLongerKeepsTheHelperAwake() {
