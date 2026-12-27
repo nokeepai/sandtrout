@@ -18,6 +18,18 @@ final class PollPaceTests: XCTestCase {
         XCTAssertEqual(interval(pending: true, saving: true), 5)
     }
 
+    func testOrphansAreFoundByTheTerminalTheyStillHold() {
+        func entry(_ pid: pid_t, parent: pid_t, tty: dev_t) -> ProcessInspector.ProcessEntry {
+            .init(pid: pid, ppid: parent, name: "sleep", startSeconds: 0, start: 0, tty: tty)
+        }
+        let index = OrphanIndex([entry(10, parent: 1, tty: 5), entry(11, parent: 1, tty: 6), entry(12, parent: 1, tty: 5),
+                                 entry(13, parent: 9, tty: 5), entry(14, parent: 1, tty: -1)])
+        XCTAssertEqual(index.holding([5]).map(\.pid), [10, 12], "a process whose parent runs is no orphan")
+        XCTAssertEqual(Set(index.holding([5, 6]).map(\.pid)), [10, 11, 12])
+        XCTAssertTrue(index.holding([7]).isEmpty)
+        XCTAssertTrue(index.holding([]).isEmpty)
+    }
+
     /// Counting polls made "once a minute" 12 minutes while hidden on battery.
     func testDiffNumbersGoByTheClockWhateverThePollsPace() {
         func turns(every poll: TimeInterval) -> (active: [TimeInterval], every: [TimeInterval]) {

@@ -452,7 +452,7 @@ final class ProcessInspector: @unchecked Sendable {
             let orphans = processes.filter { entry in
                 entry.ppid == 1 && responsibleFor?(entry.pid) == mine
                     && processEnvironment(entry.pid)?["HT_SESSION_ID"] == id
-            } + ttyOrphans(of: id, in: processes, mine: mine)
+            } + ttyOrphans(of: id, in: OrphanIndex(processes), mine: mine)
             sessionTTYs[id] = nil
             let previous = recorded.removeValue(forKey: id) ?? []
             let taken = Self.selectTree(session: id, seeds: (fresh + orphans).map(\.pid), recorded: previous,
@@ -505,8 +505,9 @@ final class ProcessInspector: @unchecked Sendable {
         let byPID = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         let children = Dictionary(grouping: processes, by: \.ppid)
         let mine = getpid()
+        let adopted = OrphanIndex(processes)
         return keys.flatMap { key in
-            let orphans = ttyOrphans(of: key, in: processes, mine: mine)
+            let orphans = ttyOrphans(of: key, in: adopted, mine: mine)
             sessionTTYs[key] = nil
             return Self.selectTree(session: session ?? key, seeds: orphans.map(\.pid), recorded: recorded.removeValue(forKey: key) ?? [],
                                    byPID: byPID, children: children, mine: mine)
@@ -532,9 +533,9 @@ final class ProcessInspector: @unchecked Sendable {
 
     /// Processes launchd adopted that still hold one of the session's terminals and that macOS
     /// still holds Tako responsible for.
-    private func ttyOrphans(of session: String, in processes: [ProcessEntry], mine: pid_t) -> [ProcessEntry] {
+    private func ttyOrphans(of session: String, in adopted: OrphanIndex, mine: pid_t) -> [ProcessEntry] {
         guard let ttys = sessionTTYs[session], !ttys.isEmpty else { return [] }
-        return processes.filter { $0.ppid == 1 && ttys.contains($0.tty) && responsibleFor?($0.pid) == mine }
+        return adopted.holding(ttys).filter { responsibleFor?($0.pid) == mine }
     }
 
     /// Keeps each session's processes, including ones that left its tree, and rewrites the
@@ -546,10 +547,11 @@ final class ProcessInspector: @unchecked Sendable {
         for (session, tree) in trees {
             sessionTTYs[session, default: []].formUnion(tree.map(\.tty).filter { $0 != -1 })
         }
+        let adopted = OrphanIndex(processes)
         let sessions = Set(trees.keys).union(recorded.keys)
         sessionTTYs = sessionTTYs.filter { sessions.contains($0.key) }
         for session in sessions {
-            let orphans = ttyOrphans(of: session, in: processes, mine: mine)
+            let orphans = ttyOrphans(of: session, in: adopted, mine: mine)
             let tree = Self.selectTree(session: session, seeds: ((trees[session] ?? []) + orphans).map(\.pid),
                                        recorded: recorded[session] ?? [], byPID: byPID, children: children, mine: mine)
             if !tree.isEmpty { next[session] = tree }
