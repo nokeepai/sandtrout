@@ -60,6 +60,7 @@ extension SessionStore {
         // So is a test run's output, which can be long. Empty: it was no test run. Always set, so
         // nothing a payload carries under this name is taken for it.
         json[testSummaryKey] = testSummary(json) ?? ""
+        dropReadToolOutput(&json)
         return json
     }
 
@@ -88,6 +89,19 @@ extension SessionStore {
               json["tool_name"] as? String != "Bash", json["tool_response"] != nil else { return false }
         json["tool_response"] = nil
         return true
+    }
+
+    /// Bash's output, once a test run in it was read: it can be megabytes, and would wait for main
+    /// with the event. What is left says whether the command went to the background.
+    nonisolated static func dropReadToolOutput(_ json: inout [String: Any]) {
+        guard ["PostToolUse", "PostToolUseFailure"].contains(json["hook_event_name"] as? String ?? "") else { return }
+        if let task = (json["tool_response"] as? [String: Any])?["backgroundTaskId"] {
+            json["tool_response"] = ["backgroundTaskId": task]
+        } else {
+            json["tool_response"] = nil
+        }
+        // A failed command's output comes here. Only a failed turn's error is read later.
+        json["error"] = nil
     }
 
     func applyHook(source: String, session: TerminalSession, json: [String: Any], sentAt: UInt64?) {
