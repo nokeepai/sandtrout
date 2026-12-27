@@ -35,6 +35,30 @@ final class HiddenSurfaceTests: XCTestCase {
         XCTAssertEqual(fixture.surface("one").occluded, false)
     }
 
+    /// v1.3.1 took the surface for the text here: what was read leaked, and it freed whatever the
+    /// surface held in that place, which ended Tako once its layout changed.
+    @MainActor
+    func testReadingTheScreenGivesItsMemoryBack() throws {
+        let startedHere = GhosttyRuntime.shared.app == nil
+        if startedHere { try XCTSkipUnless(GhosttyRuntime.shared.start(), "libghostty didn't start") }
+        defer { if startedHere { GhosttyRuntime.shared.stop() } }
+        let command = "/bin/sh -c \"printf %01500d 7; read finish\""
+        let view = TerminalSurfaceView(launch: SurfaceLaunch(workingDirectory: "/tmp", command: command, environment: [:]))
+        defer {
+            let freed = expectation(description: "closed")
+            view.destroy { freed.fulfill() }
+            wait(for: [freed], timeout: 15)
+        }
+        // From the start: a new terminal's empty screen is read too.
+        waitUntil { view.readViewport().contains("0007") }
+        func read(_ times: Int) { for _ in 0..<times { autoreleasepool { _ = view.readViewport() } } }
+        read(200)
+        let before = mstats().bytes_used
+        read(10_000)
+        let grown = Int(mstats().bytes_used) - Int(before)
+        XCTAssertLessThan(grown, 4_000_000, "10,000 reads of 1.5 KB")
+    }
+
     @MainActor
     func testHiddenOutputAndResizeResumeWithoutAnotherKeystroke() throws {
         let startedHere = GhosttyRuntime.shared.app == nil
