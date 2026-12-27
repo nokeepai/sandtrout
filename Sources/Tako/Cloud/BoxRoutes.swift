@@ -105,6 +105,14 @@ final class BoxRoutes {
         self.monitor = monitor
     }
 
+    /// Forgets as well: the network may change while nobody looks.
+    func stopWatchingNetwork() {
+        monitor?.cancel()
+        monitor = nil
+        knowsNetwork = false
+        forgetAll()
+    }
+
     private func keep(_ route: BoxRoute, _ address: String) { kept[address] = (route, now().addingTimeInterval(Self.keptFor)) }
 
     // MARK: - Looking
