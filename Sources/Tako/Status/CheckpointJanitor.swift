@@ -68,6 +68,29 @@ enum CheckpointJanitor {
         Git.run(["for-each-ref", "--format=%(refname)%09%(committerdate:unix)", Checkpoints.namespace + "/"], at: root).map(sessions(inListing:))
     }
 
+    /// Files snapshots leave in the git dirs of `root` and its worktrees: a crash's half-built
+    /// indexes, and what snapshots learned about untracked files once no session has checkpoints
+    /// here (`inUse`) or it is old. Losing that costs the next snapshot some time, nothing else.
+    static func sweepFiles(in root: String, inUse: Bool, now: Date) {
+        guard let common = Git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], at: root) else { return }
+        let files = FileManager.default
+        let worktrees = (common as NSString).appendingPathComponent("worktrees")
+        let names = (try? files.contentsOfDirectory(atPath: worktrees)) ?? []
+        for folder in [common] + names.map({ (worktrees as NSString).appendingPathComponent($0) }) {
+            for name in (try? files.contentsOfDirectory(atPath: folder)) ?? [] {
+                let isTemporary = name.hasPrefix(Checkpoints.temporaryIndex) || name.hasPrefix(Checkpoints.temporaryRestore)
+                guard isTemporary || Checkpoints.learned.contains(name) else { continue }
+                let file = (folder as NSString).appendingPathComponent(name)
+                // Not its modification date: a copy of the user's index keeps the original's.
+                guard let info = Checkpoints.fileInfo(file) else { continue }
+                let written = Date(timeIntervalSince1970: Double(FileTime.changed(info).seconds))
+                // No snapshot or restore runs for a day.
+                let quiet: TimeInterval = isTemporary ? 24 * 3600 : inUse ? keepFor : 0
+                if now.timeIntervalSince(written) >= quiet { try? files.removeItem(atPath: file) }
+            }
+        }
+    }
+
     /// Prunes closed agents' checkpoints in each repository and notes them in events.jsonl.
     /// `keep` are the open sessions, asleep ones included; `closed` the ones that can be reopened,
     /// and when each closed. `stillOpen` is asked again right before deleting, since measuring
@@ -78,6 +101,7 @@ enum CheckpointJanitor {
                         log: (String, String?) -> Void = { EventLog.record("gc", session: $1, $0) }) {
         for root in roots.sorted() {
             guard let found = found(in: root) else { continue }
+            sweepFiles(in: root, inUse: !found.isEmpty, now: now)
             let last = found.merging(closed.filter { found[$0.key] != nil }) { max($0, $1) }
             let old = Set(stale(last, keep: keep, now: now))
             let recent = closed.keys.filter { last[$0] != nil && !old.contains($0) && !keep.contains($0) }

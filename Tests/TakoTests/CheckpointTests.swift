@@ -178,6 +178,270 @@ final class CheckpointTests: XCTestCase {
         XCTAssertTrue(Checkpoints.turns(at: repo, session: session).isEmpty)
     }
 
+    // MARK: - Reusing what the last snapshot learned
+
+    /// The tree as it was made before anything was kept between snapshots: everything is hashed.
+    private func treeFromScratch() -> String? {
+        let index = NSTemporaryDirectory() + "tako-reference-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: index) }
+        let environment = ["GIT_INDEX_FILE": index]
+        func tree() -> String? {
+            guard Git.run(["add", "-A", "--", ":/"], at: repo, environment: environment) != nil else { return nil }
+            return Git.run(["write-tree"], at: repo, environment: environment)
+        }
+        XCTAssertNoThrow(try FileManager.default.copyItem(atPath: repo + "/.git/index", toPath: index))
+        if let written = tree() { return written }
+        try? FileManager.default.removeItem(atPath: index)
+        _ = Git.run(["read-tree", "HEAD"], at: repo, environment: environment)
+        return tree()
+    }
+
+    private func tree(of commit: String?) -> String? { commit.flatMap { Git.run(["rev-parse", $0 + "^{tree}"], at: repo) } }
+
+    @discardableResult
+    private func git(_ arguments: String...) -> String? { Git.run(arguments, at: repo, environment: Git.identity) }
+
+    /// Enough untracked files to be worth remembering, and old enough to be trusted.
+    private func generate() throws {
+        for index in 0..<150 { try write("gen/\(index % 5)/f\(index).txt", "line \(index)\r\nmore\r\n") }
+        Thread.sleep(forTimeInterval: 1.1)
+    }
+
+    private func cache() throws -> (cache: UntrackedCache?, others: [Checkpoints.Untracked]) {
+        let place = try XCTUnwrap(Checkpoints.Place(at: repo))
+        let others = try XCTUnwrap(Checkpoints.untracked(at: repo, root: place.root, environment: [:], excluding: []))
+        return (UntrackedCache(place: place, path: repo, index: place.gitDir + "/index", others: others), others)
+    }
+
+    func testUntrackedFilesAreHashedOnce() throws {
+        try generate()
+        XCTAssertNotNil(Checkpoints.snapshot(at: repo, message: "x"))
+        var (known, others) = try cache()
+        XCTAssertEqual(others.count, 150)
+        XCTAssertTrue(others.allSatisfy { known?.knows($0) == true })
+
+        try write("gen/0/f0.txt", "changed\n")
+        (known, others) = try cache()
+        XCTAssertEqual(others.filter { known?.knows($0) != true }.map(\.path), ["gen/0/f0.txt"])
+        XCTAssertEqual(tree(of: Checkpoints.snapshot(at: repo, message: "x")), treeFromScratch())
+    }
+
+    /// The tree must not depend on what an earlier snapshot saw, whatever happened since.
+    func testTheTreeIsTheSameAsFromScratchInEveryState() throws {
+        try generate()
+        let object = try XCTUnwrap(git("hash-object", "gen/4/f4.txt"))
+        func check(_ name: String, after change: () throws -> Void) throws {
+            try change()
+            // First: from scratch writes objects this one must be able to do without.
+            let commit = Checkpoints.snapshot(at: repo, message: name)
+            let expected = treeFromScratch()
+            XCTAssertNotNil(expected, name)
+            XCTAssertEqual(tree(of: commit), expected, name)
+        }
+        try check("nothing changed") {}
+        try check("edited, deleted and new files") {
+            try write("gen/0/f0.txt", "changed\n")
+            try FileManager.default.removeItem(atPath: repo + "/gen/0/f5.txt")
+            try write("gen/0/new.txt", "new\n")
+        }
+        try check("a saved object is gone") {
+            try FileManager.default.removeItem(atPath: repo + "/.git/objects/\(object.prefix(2))/\(object.dropFirst(2))")
+        }
+        try check("committed on a branch") {
+            git("checkout", "-q", "-b", "other")
+            git("add", "gen/1")
+            git("commit", "-q", "-m", "gen/1")
+        }
+        try check("back on main, without them") { git("checkout", "-q", "main") }
+        try check("on the branch, then reset") {
+            git("checkout", "-q", "other")
+            git("reset", "-q", "HEAD~1")
+        }
+        try check("ignored since") { try write(".gitignore", "secret.env\ngen/2/\n") }
+        try check("ignored but tracked") { git("add", "-f", "gen/2/f2.txt") }
+        try check("not ignored any more") { try write(".gitignore", "secret.env\n") }
+        try check("other line endings by attribute") { try write("gen/.gitattributes", "* text\n") }
+        try check("other line endings by config") {
+            try FileManager.default.removeItem(atPath: repo + "/gen/.gitattributes")
+            git("config", "core.autocrlf", "input")
+        }
+        try check("renamed in case only") {
+            XCTAssertEqual(rename(repo + "/gen/3/f3.txt", repo + "/gen/3/F3.txt"), 0)
+            XCTAssertEqual(rename(repo + "/gen/4", repo + "/gen/tmp"), 0)
+            XCTAssertEqual(rename(repo + "/gen/tmp", repo + "/gen/Four"), 0)
+        }
+        try check("a file where a folder was") {
+            try FileManager.default.removeItem(atPath: repo + "/gen/0")
+            try write("gen/0", "a file\n")
+        }
+        try check("intent to add") { git("add", "-N", "gen/3/f8.txt") }
+        try check("no longer") { git("reset", "-q") }
+        try check("executable, and a link") {
+            XCTAssertEqual(chmod(repo + "/gen/3/f8.txt", 0o755), 0)
+            try FileManager.default.removeItem(atPath: repo + "/gen/3/f13.txt")
+            try FileManager.default.createSymbolicLink(atPath: repo + "/gen/3/f13.txt", withDestinationPath: "f8.txt")
+        }
+        try check("a repository of its own") {
+            for arguments in [["init", "-q"], ["add", "f18.txt"], ["commit", "-q", "-m", "nested"]] {
+                XCTAssertNotNil(Git.run(arguments, at: repo + "/gen/3", environment: Git.identity))
+            }
+        }
+        try check("tracked as a submodule") { git("add", "gen/3") }
+        try check("not a repository any more") {
+            git("reset", "-q")
+            try FileManager.default.removeItem(atPath: repo + "/gen/3/.git")
+        }
+        try check("merge in progress") {
+            git("checkout", "-q", "main")
+            try write("README.md", "ours\n")
+            git("commit", "-q", "-a", "-m", "ours")
+            git("checkout", "-q", "other")
+            try write("README.md", "theirs\n")
+            git("commit", "-q", "-a", "-m", "theirs")
+            XCTAssertNil(git("merge", "main"))
+        }
+        try check("merge undone") { git("reset", "-q", "--hard") }
+        try check("rebase in progress") { XCTAssertNil(git("rebase", "main")) }
+        try check("rebase undone") { git("rebase", "--abort") }
+        try check("the index is being written") { try write(".git/index.lock", "") }
+        try check("left behind by a crash") {
+            try FileManager.default.removeItem(atPath: repo + "/.git/index.lock")
+            let saved = repo + "/.git/" + UntrackedCache.fileName
+            let data = try XCTUnwrap(FileManager.default.contents(atPath: saved))
+            try data.prefix(data.count / 2).write(to: URL(fileURLWithPath: saved))
+            try write(".git/kuronami-index-crashed", "junk")
+        }
+        try check("index version 4") { git("update-index", "--index-version", "4") }
+        try check("sparse checkout") { git("sparse-checkout", "set", "--no-cone", "/*", "!/README.md") }
+    }
+
+    /// Comparing writes objects to a scratch store; the next checkpoint must not count on them.
+    func testComparingLeavesNothingToCountOn() throws {
+        let commit = try XCTUnwrap(Checkpoints.snapshot(at: repo, message: "x"))
+        try generate()
+        XCTAssertEqual(Checkpoints.changedFiles(at: repo, from: commit, to: nil).count, 150)
+        XCTAssertFalse(exists(".git/" + UntrackedCache.fileName))
+    }
+
+    // MARK: - Turn boundaries
+
+    /// The Git commands `body` runs, in order.
+    private func commands(_ body: () throws -> Void) throws -> [String] {
+        let trace = NSTemporaryDirectory() + "tako-trace-" + UUID().uuidString
+        setenv("GIT_TRACE", trace, 1)
+        defer {
+            unsetenv("GIT_TRACE")
+            try? FileManager.default.removeItem(atPath: trace)
+        }
+        try body()
+        let text = (try? String(contentsOfFile: trace, encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").compactMap { line in
+            line.range(of: "built-in: git ").map { String(line[$0.upperBound...].prefix { $0 != " " }) }
+        }
+    }
+
+    func testABoundaryStartsFewProcesses() throws {
+        let snapshot = ["for-each-ref", "rev-parse", "ls-files", "add", "write-tree"]
+        let record = ["commit-tree", "update-ref"]
+        func ran(_ phase: Checkpoints.Phase) throws -> [String] {
+            try commands { XCTAssertNil(Checkpoints.record(phase, at: repo, session: session, prompt: "x")?.problem) }
+        }
+        XCTAssertEqual(try ran(.start), snapshot + record)
+        XCTAssertEqual(try ran(.end), snapshot + record)
+        XCTAssertEqual(try ran(.start), snapshot + record)
+        XCTAssertEqual(try ran(.start), snapshot + record + record, "an interrupted turn's end and the next start are one moment")
+        try generate()
+        XCTAssertEqual(try ran(.end).filter { $0 != "config" }, snapshot + record)
+        XCTAssertEqual(try ran(.start).count, 8, "with many untracked files, the config too")
+    }
+
+    func testRecordingATurnGivesWhatIsStored() throws {
+        XCTAssertNil(Checkpoints.record(.end, at: repo, session: session, prompt: "nothing is open"))
+        XCTAssertEqual(Checkpoints.record(.start, at: repo, session: session, prompt: "one")?.turns.map(\.prompt), ["one"])
+        try write("a.txt", "a\n")
+        // Interrupted: no end came.
+        let second = try XCTUnwrap(Checkpoints.record(.start, at: repo, session: session, prompt: "two"))
+        XCTAssertEqual(second.turns, Checkpoints.turns(at: repo, session: session))
+        XCTAssertEqual(second.turns.map(\.index), [1, 2])
+        XCTAssertEqual(tree(of: second.turns[0].end), tree(of: second.turns[1].start))
+        XCTAssertNil(second.turns[1].end)
+        XCTAssertEqual(Checkpoints.changedFiles(at: repo, from: second.turns[0].start, to: second.turns[0].end), ["a.txt"])
+        let ended = try XCTUnwrap(Checkpoints.record(.end, at: repo, session: session, prompt: "ignored"))
+        XCTAssertEqual(ended.turns, Checkpoints.turns(at: repo, session: session))
+        XCTAssertNotNil(ended.turns.last?.end)
+    }
+
+    func testATurnBeforeTheFirstCommitIsRecorded() throws {
+        XCTAssertNotNil(git("checkout", "-q", "--orphan", "fresh"))
+        let start = try XCTUnwrap(Checkpoints.record(.start, at: repo, session: session, prompt: "x")?.turns.first?.start)
+        XCTAssertEqual(git("rev-list", "--count", start), "1", "no parent")
+        XCTAssertEqual(tree(of: start), treeFromScratch())
+    }
+
+    func testTooMuchToSaveIsSaidNotTried() throws {
+        for index in 0..<5 { try write("f\(index).txt", "x\n") }
+        let recorded = try XCTUnwrap(Checkpoints.record(.start, at: repo, session: session, prompt: "x", limited: (files: 4, bytes: .max)))
+        let problem = try XCTUnwrap(recorded.problem)
+        XCTAssertEqual(problem, .tooMuch(files: 5, bytes: 10))
+        XCTAssertTrue(recorded.turns.isEmpty)
+        XCTAssertTrue(Checkpoints.describe(problem)?.contains("5 new files") == true)
+        XCTAssertNil(Checkpoints.describe(Checkpoints.SnapshotProblem.git))
+    }
+
+    /// After a slow snapshot, one of an unchanged workspace reads no file.
+    func testASlowSnapshotIsNotRepeatedWhenNothingChanged() throws {
+        let place = try XCTUnwrap(Checkpoints.Place(at: repo))
+        try write("new.txt", "new\n")
+        func slowly() throws -> String {
+            try Checkpoints.writeTree(at: repo, place: place, slowAfter: 0).get().id
+        }
+        let first = try slowly()
+        XCTAssertEqual(try slowly(), first)
+        var again = ""
+        let ran = try commands { again = try slowly() }
+        XCTAssertFalse(ran.contains("add"), "\(ran)")
+        XCTAssertEqual(again, first)
+        for file in ["README.md", "new.txt", "newer.txt", ".gitignore"] {
+            try write(file, "edited\n")
+            XCTAssertEqual(try slowly(), treeFromScratch(), file)
+        }
+        XCTAssertNotNil(git("add", "-A"))
+        XCTAssertEqual(try slowly(), treeFromScratch())
+        // Quick again: nothing left to look at first.
+        _ = try Checkpoints.writeTree(at: repo, place: place, slowAfter: 60).get()
+        XCTAssertFalse(exists(".git/" + SlowSnapshot.fileName))
+    }
+
+    func testAnOpenSessionKeepsItsLatestTurns() throws {
+        let commit = try XCTUnwrap(Checkpoints.snapshot(at: repo, message: "x"))
+        let last = Checkpoints.mostTurns + Checkpoints.trimStep - 1
+        var refs = (1...last).flatMap { turn in
+            [Checkpoints.Phase.start, .end].map { Checkpoints.ref(session: session, turn: turn, phase: $0) }
+        }
+        refs.append(Checkpoints.prefix(session: session) + "undo")
+        refs.append(Checkpoints.ref(session: "other", turn: 1, phase: .start))
+        let input = Data(refs.map { "create \($0) \(commit)\n" }.joined().utf8)
+        XCTAssertNotNil(Git.run(["update-ref", "--stdin"], at: repo, input: input))
+
+        let turns = try XCTUnwrap(Checkpoints.record(.start, at: repo, session: session, prompt: "newest")).turns
+        XCTAssertEqual(turns, Checkpoints.turns(at: repo, session: session))
+        XCTAssertEqual(turns.map(\.index), Array((last + 2 - Checkpoints.mostTurns)...(last + 1)))
+        XCTAssertEqual(turns.last?.prompt, "newest")
+        XCTAssertNil(turns.last?.end)
+        XCTAssertEqual(Checkpoints.undoPoint(at: repo, session: session), commit)
+        XCTAssertEqual(Checkpoints.turns(at: repo, session: "other").count, 1)
+    }
+
+    func testPruningForgetsWhatSnapshotsLearned() throws {
+        try generate()
+        Checkpoints.capture(at: repo, session: session, turn: 1, phase: .start, prompt: "x")
+        XCTAssertTrue(exists(".git/" + UntrackedCache.fileName))
+        Checkpoints.prune(at: repo, session: session)
+        XCTAssertFalse(exists(".git/" + UntrackedCache.fileName))
+        let left = try FileManager.default.contentsOfDirectory(atPath: repo + "/.git").filter { $0.hasPrefix("kuronami") }
+        XCTAssertEqual(left, [])
+    }
+
     func testOutsideARepositoryNothingHappens() throws {
         let plain = NSTemporaryDirectory() + "kuronami-plain-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: plain, withIntermediateDirectories: true)
