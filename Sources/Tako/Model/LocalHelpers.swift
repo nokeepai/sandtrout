@@ -36,7 +36,7 @@ struct LocalHelperTerms: Hashable {
     /// Lengths keep a folder or account containing separators from changing the question.
     var key: String {
         let fields: [String?] = [parent.uuidString, String(turn), kind.rawValue, folder, String(worktree),
-                      options.mode?.rawValue, options.model, options.effort?.rawValue, account]
+                                 options.mode?.rawValue, options.model, options.effort?.rawValue, account]
         return "local|" + fields.map { value in value.map { "\($0.utf8.count):\($0)" } ?? "-" }.joined()
     }
 }
@@ -96,6 +96,25 @@ extension LocalHelperTerms {
 }
 
 extension TerminalSession {
+    /// Only the same CLI can reuse an account or a model. Permission modes apply across CLIs.
+    func helperSpec(_ request: ControlRequest, kind: SessionKind, task: String, whereTo: HelperPlace?) -> LaunchSpec? {
+        guard let show = HelperPresentation(rawValue: request.show ?? "subagent") else { return nil }
+        let cwd = request.cwd ?? (spec.isCloud ? spec.cwd : spec.workPath)
+        var child = LaunchSpec(label: request.label ?? "", kind: kind, cwd: cwd)
+        if child.labelSource == .user { child.labelSource = .agent }
+        if self.kind == kind {
+            child.account = spec.account ?? AgentAccount.defaultID
+            child.options = spec.options
+        }
+        child.show = show
+        child.memory = SessionMemory(task: task)
+        child.options = child.options ?? AgentOptions()
+        child.options?.mode = helperMode
+        child.delegatedBy = Delegator(session: id, label: label, depth: Delegator.depth(of: spec) + 1)
+        child.cloud = spec.isCloud ? true : HelperPlace.isCloud(whereTo)
+        return child
+    }
+
     var helperMode: PermissionMode {
         let launched = spec.options?.mode ?? .supervised
         let current = store?.modeNow(self) ?? launched

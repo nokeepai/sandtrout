@@ -17,8 +17,8 @@ struct AgentToolsState {
     var questions: [String: HeldQuestion] = [:]
     /// Takes the question last put on screen down again; set by the window that shows it.
     var dismissQuestion: (() -> Void)?
-    /// Numbers the user sets in a question on screen, by its key, and those of the one being asked now.
     var localHelpers = LocalHelperGrants()
+    /// Numbers the user sets in a question on screen, by its key, and those of the one being asked now.
     var swarmOffers: [String: SwarmOffer] = [:]
     var swarmBeingAsked: SwarmOffer?
     /// What the answers to the question being asked now are called, when not Allow and Don't Allow.

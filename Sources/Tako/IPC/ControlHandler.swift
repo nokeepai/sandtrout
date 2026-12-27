@@ -428,9 +428,6 @@ struct ControlHandler {
         guard Delegator.depth(of: parent.spec) < Delegator.deepest else {
             return reply(.failure("helpers can go only \(Delegator.deepest) levels deep. Do the work yourself or ask your parent"))
         }
-        guard let show = HelperPresentation(rawValue: request.show ?? "subagent") else {
-            return reply(.failure("show must be subagent or terminal"))
-        }
         guard (request.helpers ?? 1) > 0 else { return reply(.failure("helpers must be at least 1")) }
         if request.command?.isEmpty == false {
             return reply(.failure("agents can't pass extra arguments to new agents"))
@@ -446,27 +443,16 @@ struct ControlHandler {
         case .success(let place): whereTo = place
         case .failure(let refusal): return reply(.failure(refusal.description))
         }
-        // A cloud agent's own folder is on its box; here only the project's is.
-        let cwd = request.cwd ?? (parent.spec.isCloud ? parent.spec.cwd : parent.spec.workPath)
-        let worktree = request.worktree ?? true
-        var spec = LaunchSpec(label: request.label ?? "", kind: kind, cwd: cwd)
-        if spec.labelSource == .user { spec.labelSource = .agent }
-        if parent.kind == kind {
-            spec.account = parent.spec.account ?? AgentAccount.defaultID
-            spec.options = parent.spec.options
+        guard let spec = parent.helperSpec(request, kind: kind, task: task, whereTo: whereTo) else {
+            return reply(.failure("show must be subagent or terminal"))
         }
-        spec.show = show
-        spec.memory = SessionMemory(task: task)
-        spec.options = spec.options ?? AgentOptions()
-        spec.options?.mode = parent.helperMode
-        spec.delegatedBy = Delegator(session: parent.id, label: parent.label, depth: Delegator.depth(of: parent.spec) + 1)
-        spec.cloud = parent.spec.isCloud ? true : HelperPlace.isCloud(whereTo)
+        let worktree = request.worktree ?? true
         withModel(request, for: spec, reply: reply) { [store] spec, _ in
             let terms = LocalHelperTerms(parent: parent, spec: spec, worktree: worktree)
             let place = terms.place
             let ask = HelperStart(parent: parent, title: "@\(parent.label) wants to start a \(kind.displayName) agent",
-                                  place: place, task: task, folder: cwd,
-                                  key: terms.key + [show.rawValue, request.label ?? "", task].description,
+                                  place: place, task: task, folder: spec.cwd,
+                                  key: terms.key + [spec.show?.rawValue ?? "", request.label ?? "", task].description,
                                   call: request.call, whereTo: whereTo, helpers: request.helpers, localTerms: terms)
             store.askToStartHelper(ask, reply: { reply($0) }) { permit, respond in
                 var spec = spec

@@ -22,7 +22,10 @@ struct BridgeScope {
     /// The cloud sessions of the caller's project, itself included.
     var visible: [TerminalSession] {
         guard let project = CloudRegistry.project(of: caller.id) else { return [] }
-        return store.sessions.filter { !$0.isSumi && $0.kind.isAgent && CloudRegistry.project(of: $0.id) == project }
+        let handler = ControlHandler(store: store, caller: .session(caller.id.uuidString))
+        return store.sessions.filter {
+            !$0.isSumi && $0.kind.isAgent && CloudRegistry.project(of: $0.id) == project && handler.mayReach($0)
+        }
     }
 
     /// The tool result for a call a cloud agent may not make, or nil when it may.
