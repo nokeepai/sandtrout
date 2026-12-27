@@ -224,9 +224,11 @@ extension SessionStore {
                 let input = json["tool_input"] as? [String: Any] ?? [:]
                 let call = PendingToolCall(tool: tool, input: input, cwd: cwd, workspace: session.spec.workPath)
                 let text = call.summary
-                session.activity = text
+                // Setting either redraws the row, and calls in a row often read the same.
+                if session.activity != text { session.activity = text }
                 if !parallelTool {
-                    session.pendingRequest = text
+                    // While it waits, always: the new call behind the same words is what the card shows.
+                    if session.pendingRequest != text || session.state.needsAttention { session.pendingRequest = text }
                     session.pendingCall = call
                     question = tool == "AskUserQuestion" ? PendingQuestion.parse(toolInput: input) : nil
                     if session.pendingQuestion != question { session.pendingQuestion = question }

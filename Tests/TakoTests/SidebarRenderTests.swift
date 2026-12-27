@@ -54,6 +54,20 @@ final class SidebarRenderTests: XCTestCase {
         XCTAssertEqual(store.navigationOrder.map(\.label), ["one", "helper", "ones", "again", "two", "web", "shell", "loose", "sumis", "orphan"])
     }
 
+    func testElapsedLabelsAreDrawnAgainWhenTheirTextChanges() {
+        let since = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        func ages(from age: TimeInterval, step: TimeInterval = 1, count: Int) -> [Int] {
+            ElapsedSchedule(since: since, step: step).entries(from: since.addingTimeInterval(age), mode: .normal)
+                .prefix(count).map { Int($0.timeIntervalSince(since)) }
+        }
+        XCTAssertEqual(ages(from: 0, step: 15, count: 7), [0, 15, 30, 45, 60, 120, 180])
+        XCTAssertEqual(ages(from: 57.5, count: 5), [57, 58, 59, 60, 120])
+        XCTAssertEqual(ages(from: 100, count: 3), [100, 120, 180], "in step with the start, not with when it was drawn")
+        let ticks = ElapsedSchedule(since: since).entries(from: since.addingTimeInterval(90), mode: .normal).prefix(4)
+        XCTAssertEqual(ticks.map { elapsed(since: since, now: $0) }, ["1m", "2m", "3m", "4m"])
+        XCTAssertEqual(Array(ElapsedSchedule(since: nil).entries(from: since, mode: .normal)), [since], "a label without the time never ticks")
+    }
+
     func testAStoreChangeOnlyRedrawsTheRowsItConcerns() throws {
         let sessions = ["one", "two", "three", "four", "five", "six"].map(session)
         defer { sessions.forEach { $0.terminate() } }

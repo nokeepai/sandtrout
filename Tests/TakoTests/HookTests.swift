@@ -86,6 +86,22 @@ final class HookTests: XCTestCase {
         XCTAssertEqual(session.state, .working)
     }
 
+    func testTheSameToolCallAgainPublishesNothingButIsTheOnePending() throws {
+        let session = TerminalSession(spec: LaunchSpec(label: "api", kind: .claude, cwd: "/workspace/atlas"), resume: false)
+        defer { session.terminate() }
+        let store = SessionStore(previewSessions: [session], previewLayout: .focus)
+        session.apply(.processStarted, source: "test", force: .working)
+        let read: [String: Any] = ["hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": ["file_path": "/a"]]
+        store.applyHook(source: "claude", session: session, json: read, sentAt: nil)
+        let first = try XCTUnwrap(session.pendingCall)
+        var published = 0
+        let watch = session.objectWillChange.sink { published += 1 }
+        defer { watch.cancel() }
+        store.applyHook(source: "claude", session: session, json: read, sentAt: nil)
+        XCTAssertEqual(published, 0)
+        XCTAssertFalse(try XCTUnwrap(session.pendingCall) === first, "an approval is about the newest call")
+    }
+
     /// Read off the main thread on the way in, and only from the output itself.
     func testATestRunsResultArrivesWithItsHook() async throws {
         let session = TerminalSession(spec: LaunchSpec(label: "api", kind: .claude, cwd: "/workspace/atlas"), resume: false)
