@@ -857,6 +857,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         // Sumi's panel is the window's child and would be left open with nothing under it.
         sumiDock.close(restoreFocus: false)
+        store.inspectedHelper = nil
         sender.orderOut(nil)
         return false
     }

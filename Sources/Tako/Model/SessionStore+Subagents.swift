@@ -8,9 +8,7 @@ enum HelperPhase: String {
 
 extension TerminalSession {
     func parkHelperSurface() {
-        guard let terminal = surface as? TerminalSurfaceView else { return }
-        terminal.reportsUnfocused = true
-        terminal.setOccluded(true)
+        (surface as? TerminalSurfaceView)?.parkOutsideWindow()
     }
 
     var needsUserAttention: Bool { state.needsAttention || (spec.isSubagent && signInNeeded) }
@@ -37,10 +35,19 @@ extension SessionStore {
     }
 
     func busyHelpers(of parent: TerminalSession) -> [UUID] {
-        let live = sessions.filter {
-            $0.spec.isSubagent && $0.spec.delegatedBy?.session == parent.id && ($0.helperPhase.busy || $0.delegatedReport.isDue)
+        var owners: Set<UUID> = [parent.id]
+        var active: [UUID] = []
+        // Also warn for grandchildren whose parent has already stopped working.
+        for _ in 0..<Delegator.deepest {
+            let children = sessions.filter { child in
+                child.spec.isSubagent && child.spec.delegatedBy.map { owners.contains($0.session) } == true
+            }
+            active += children.filter { $0.helperPhase.busy || $0.delegatedReport.isDue }.map(\.id)
+            active += queuedHelpers.filter { $0.delegatedBy.map { owners.contains($0.session) } == true }.map(\.id)
+            guard !children.isEmpty else { break }
+            owners = Set(children.map(\.id))
         }
-        return live.map(\.id) + queuedHelpers.filter { $0.delegatedBy?.session == parent.id }.map(\.id)
+        return active
     }
 
     /// A change to a leaf's activity belongs to that leaf. Only its disclosure ancestors
@@ -51,8 +58,10 @@ extension SessionStore {
             guard current.spec.isSubagent, let id = current.spec.delegatedBy?.session,
                   let parent = sessions.first(where: { $0.id == id }) else { break }
             parent.objectWillChange.send()
+            if child.helperPhase == .done { scheduleHelperSleep(parent) }
             current = parent
         }
+        if child.helperPhase == .done { scheduleHelperSleep(child) }
         if child.signInNeeded && !child.state.needsAttention && previous != .waiting && notifiesUser {
             notifier.post(session: child, title: "@\(child.label) needs you", body: "Sign in to continue", foreground: true, kind: .needsYou)
         }
@@ -84,7 +93,8 @@ extension SessionStore {
 
     /// A later turn, a promotion or a held message invalidates the old sleep timer.
     func scheduleHelperSleep(_ child: TerminalSession) {
-        guard child.spec.isSubagent, child.spec.delegatedBy?.reported == true, !child.spec.isCloud else { return }
+        guard child.spec.isSubagent, child.spec.delegatedBy?.reported == true, !child.spec.isCloud,
+              !child.isAsleep, child.delegatedReport.awaitingDelivery == nil else { return }
         let turn = child.turnLog.number
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self, weak child] in
             guard let self, let child else { return }
@@ -95,7 +105,7 @@ extension SessionStore {
     func sleepReportedHelper(_ child: TerminalSession, turn: Int) {
         guard child.spec.isSubagent, child.spec.delegatedBy?.reported == true, child.turnLog.number == turn,
               child.turnLog.isQuiet, !child.turnLog.running, !child.submitInFlight, !child.signInNeeded,
-              sessions.contains(where: { $0 === child }), busyHelpers(of: child).isEmpty else { return }
+              sessions.contains(where: { $0 === child }) else { return }
         sleep(child)
     }
 }

@@ -520,8 +520,8 @@ final class SessionStore: ObservableObject {
         if !resume { startDevServerIfConfigured(for: session, config: prepared.config) } else { loadTurns(session) }
         if resume { returnToDesk(session) }
         if !resume { recordAgentStart(session, restarted: false) }
-        // Claude copies `.worktreeinclude` files into its own worktrees.
-        if !resume, spec.kind != .claude, spec.isWorktree { warmWorktree(session) }
+        // Claude copies the includes itself only in a worktree it owns.
+        if !resume, spec.worktreeName == nil, spec.isWorktree { warmWorktree(session) }
         // Without a prompt hook (Codex), an agent started with a task never rests before its
         // first turn, so that turn's start is recorded here.
         if spec.kind.adapter?.reportsPrompts == false, !resume, let task, !task.isEmpty {

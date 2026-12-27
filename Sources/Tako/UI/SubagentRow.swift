@@ -27,7 +27,8 @@ struct SidebarHelpers {
 
     func phases(under parent: UUID) -> [HelperPhase] {
         (children[parent] ?? []).flatMap { child in
-            [child.helperPhase] + (children[child.id] ?? []).map(\.helperPhase)
+            let pending: [HelperPhase] = queued[child.id]?.isEmpty == false ? [.queued] : []
+            return [child.helperPhase] + pending + (children[child.id] ?? []).map(\.helperPhase)
         }
     }
 }

@@ -126,6 +126,7 @@ extension SessionStore {
         if let final = child.delegatedReport.finalTurn, final == child.turnLog.last?.number {
             child.spec.delegatedBy?.reported = nil
             child.delegatedReport.finalTurn = nil
+            child.delegatedReport.awaitingDelivery = nil
             child.delegatedReport.lastSetback = nil
             persist()
         }
@@ -210,7 +211,9 @@ extension SessionStore {
         }
         let framed = agentMessagePrefix + "\(child.label) (\(child.kind.displayName), via Tako): " + singleLine(sanitizeMessage(text))
         if mayComeBack(parent.session) {
-            return holdMessage(AgentMessage(text: framed, from: MessageSender(child)), for: parent.session, label: parent.label)
+            let message = AgentMessage(text: framed, from: MessageSender(child))
+            if child.spec.isSubagent, child.spec.delegatedBy?.reported == true { child.delegatedReport.awaitingDelivery = message.id }
+            return holdMessage(message, for: parent.session, label: parent.label)
         }
         guard let session = sessions.first(where: { $0.id == parent.session }), session.id != child.id else {
             EventLog.record("message", session: child.label, "result not sent: @\(parent.label), which asked for it, has closed",
@@ -223,8 +226,12 @@ extension SessionStore {
         if answered, session.turnLog.running { return scheduleHelperSleep(child) }
         let delivery = session.post(framed, from: MessageSender(child))
         if child.spec.isSubagent, child.spec.delegatedBy?.reported == true {
-            if delivery.outcome == .delivered { scheduleHelperSleep(child) }
-            else { child.delegatedReport.awaitingDelivery = delivery.id }
+            if delivery.outcome == .delivered && !session.submitInFlight {
+                child.delegatedReport.awaitingDelivery = nil
+                scheduleHelperSleep(child)
+            } else {
+                child.delegatedReport.awaitingDelivery = delivery.id
+            }
         }
         if !delivery.accepted { child.record(.note, "Its result didn't reach @\(session.label): \(delivery.reply)") }
     }

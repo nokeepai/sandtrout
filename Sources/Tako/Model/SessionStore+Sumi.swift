@@ -199,7 +199,9 @@ extension SessionStore {
     func showOpenedBySumi(_ opened: [TerminalSession]) {
         let now = Date()
         sumiOpened.removeAll { entry in now.timeIntervalSince(entry.at) > 20 || !sessions.contains { $0.id == entry.id } }
-        sumiOpened += opened.filter { !$0.spec.isSubagent }.map { (id: $0.id, at: now) }
+        let opened = opened.filter { !$0.spec.isSubagent }
+        guard !opened.isEmpty else { return }
+        sumiOpened += opened.map { (id: $0.id, at: now) }
         let group = sumiOpened.compactMap { entry in sessions.first { $0.id == entry.id && !$0.spec.isSubagent } }
         guard group.count > 1 else {
             if let only = group.first { select(only) }
