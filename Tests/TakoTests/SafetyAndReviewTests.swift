@@ -269,12 +269,12 @@ final class SafetyAndReviewTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try Data(repeating: 0x0A, count: 300 * 1024).write(to: dir.appendingPathComponent("big.txt"))
-        for index in 0..<3 { try "a\nb\n".write(to: dir.appendingPathComponent("\(index).txt"), atomically: true, encoding: .utf8) }
-        let files = ["big.txt", "0.txt", "1.txt", "2.txt"]
+        let small = (0..<NewFileLines.maxFiles).map { "\($0).txt" }
+        for name in small { try "a\nb\n".write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8) }
         // The big file counts 0 lines; only the first `maxFiles` files are read.
-        XCTAssertEqual(Review.untrackedLines(files, at: dir.path), 6)
-        XCTAssertEqual(Review.untrackedLines(files, at: dir.path, maxFiles: 2), 2)
-        XCTAssertEqual(Review.untrackedLines(files, at: dir.path, maxBytes: 1024 * 1024), 300 * 1024 + 6)
+        XCTAssertEqual(Review.untrackedLines(["big.txt"] + small.prefix(3), at: dir.path), 6)
+        XCTAssertEqual(Review.untrackedLines(["big.txt"] + small, at: dir.path), 2 * (NewFileLines.maxFiles - 1))
+        XCTAssertEqual(Review.lineCount(dir.appendingPathComponent("big.txt").path, maxBytes: 1024 * 1024), 300 * 1024)
     }
 
     func testDiffStatCountsEveryUntrackedFile() throws {
