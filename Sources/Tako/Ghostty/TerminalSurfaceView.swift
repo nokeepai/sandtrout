@@ -78,7 +78,8 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
     /// seems to ignore typing) until the view is re-added to a window.
     private var displayObservers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var hostOccluded = true
-    private var lastPixelSize: NSSize?
+    private var sizeGate = SurfaceSizeGate()
+    private var sizeWork: DispatchWorkItem?
     private var lastContentScale: NSSize?
 
     override var acceptsFirstResponder: Bool { true }
@@ -441,12 +442,42 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func pushSize(_ size: NSSize) {
-        guard let surface, size.width > 0, size.height > 0 else { return }
+        guard surface != nil, size.width > 0, size.height > 0 else { return }
         let scaled = convertToBacking(size)
         let pixels = NSSize(width: scaled.width.rounded(), height: scaled.height.rounded())
-        guard pixels != lastPixelSize else { return }
-        lastPixelSize = pixels
+        switch sizeGate.offer(pixels, at: ProcessInfo.processInfo.systemUptime) {
+        case .skip: break
+        case .send: sendSize(pixels)
+        case .wait(let delay): if sizeWork == nil { sendWaitingSize(after: delay) }
+        }
+    }
+
+    private func sendSize(_ pixels: NSSize) {
+        sizeWork?.cancel()
+        sizeWork = nil
+        guard let surface else { return }
         ghostty_surface_set_size(surface, UInt32(pixels.width), UInt32(pixels.height))
+    }
+
+    /// The main queue also runs while the mouse is held in a resize or a drag.
+    private func sendWaitingSize(after delay: TimeInterval) {
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.flushSize() }
+        }
+        sizeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Sends the size that waits, if any, now.
+    private func flushSize() {
+        sizeWork?.cancel()
+        sizeWork = nil
+        if let pixels = sizeGate.due(at: ProcessInfo.processInfo.systemUptime) { sendSize(pixels) }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        flushSize()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -462,7 +493,8 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
         let scale = NSSize(width: backing.width / frame.width, height: backing.height / frame.height)
         if scale != lastContentScale {
             lastContentScale = scale
-            lastPixelSize = nil
+            // The same pixels hold another grid at another scale: sent again, and at once.
+            sizeGate = SurfaceSizeGate()
             ghostty_surface_set_content_scale(surface, scale.width, scale.height)
         }
         pushSize(frame.size)

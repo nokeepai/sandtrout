@@ -64,6 +64,11 @@ final class SessionStore: ObservableObject {
     /// Called when a session's status changes. It can change which tiles show (grid hides exited
     /// sessions) and their chrome, but must not pull keyboard focus away from where the user is.
     var onStatusChange: (() -> Void)?
+    /// Called instead when a change shows only on that session's own tile, which is nearly all of
+    /// them: agents change state many times a minute, and none of the other tiles need a look.
+    var onTileChange: ((TerminalSession) -> Void)?
+    /// A session started without being selected waits for the next status change to get its tile.
+    private var arrangementDue = false
     var onRemove: ((TerminalSession) -> Void)?
     var onSearchUpdate: ((TerminalSession, Int?, Int?, Bool) -> Void)?
     var onMentionRequest: ((TerminalSession) -> Void)?
@@ -369,6 +374,9 @@ final class SessionStore: ObservableObject {
         return sessions.filter { $0.kind == .browser && !($0.spec.owner.map(agents.contains) ?? false) }
     }
 
+    /// Everything the sidebar lists, gathered in one pass over the sessions instead of one per row.
+    var sidebarGroups: SidebarGroups { SidebarGroups(sessions: sessions, projects: projects) }
+
     // MARK: - Child changes
 
     /// Rows observe their own session, so the store only re-publishes when something its own
@@ -498,7 +506,7 @@ final class SessionStore: ObservableObject {
             self?.childWillChange(id)
         }
         onSurfaceChange?(session)
-        if select { self.select(session) }
+        if select { self.select(session) } else { arrangementDue = true }
         persist()
         if session.kind.isAgent, session.state == .starting { onAgentStarting?() }
         if !resume { startDevServerIfConfigured(for: session, config: prepared.config) } else { loadTurns(session) }
@@ -690,7 +698,9 @@ final class SessionStore: ObservableObject {
 
     /// Sidebar order: agents by project, then servers and shells.
     var navigationOrder: [TerminalSession] {
-        projects.flatMap { $0.agents.flatMap { [$0] + chromeHelpers(ownedBy: $0) + browsers(ownedBy: $0) } } + utilities + looseBrowsers
+        let groups = sidebarGroups
+        return groups.projects.flatMap { $0.agents.flatMap { [$0] + groups.chromeHelpers(of: $0) + groups.browsers(of: $0) } }
+            + groups.utilities + groups.looseBrowsers
     }
 
     func selectRelative(_ offset: Int) {
@@ -712,7 +722,7 @@ final class SessionStore: ObservableObject {
         turnStateChanged(session)
         notifier.updateBadge(count: attentionCount)
         if previous == .working { markFinished(session) }
-        onStatusChange?()
+        statusChanged(session, from: previous)
         chromeHelpers.stateChanged(session)
         // Sumi hears nothing of a Chrome helper: what it says comes from the user's signed-in pages.
         if !session.isChromeHelper { reportToSumi(session, from: previous) }
@@ -756,6 +766,15 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// The grid hides exited sessions, so exiting (and coming back) moves tiles; no other state does.
+    private func statusChanged(_ session: TerminalSession, from previous: AgentState) {
+        var wasExited = false
+        if case .exited = previous { wasExited = true }
+        guard arrangementDue || wasExited != isExited(session) else { onTileChange?(session); return }
+        arrangementDue = false
+        onStatusChange?()
+    }
+
     /// The last agent of a race just finished.
     private func raceFinished(_ session: TerminalSession) -> Bool {
         let siblings = raceSiblings(of: session)
@@ -775,14 +794,15 @@ final class SessionStore: ObservableObject {
     /// The user is looking at this session: on the canvas while the app is active, or in a
     /// detached window that is the key window.
     func userIsLooking(at session: TerminalSession) -> Bool {
-        (visibleIDs.contains(session.id) && NSApp.isActive)
+        // The cheap question first. `shared`, since `NSApp` is nil in the harness, which has no app.
+        (NSApplication.shared.isActive && visibleIDs.contains(session.id))
             || (session.isDetached && session.surface.window?.isKeyWindow == true)
     }
 
     /// Clicking into a tile's terminal makes it the selected session.
     func sessionFocused(_ session: TerminalSession) {
         if selectedID != session.id { select(session) }
-        else if session.finishedUnseen { session.finishedUnseen = false; onStatusChange?() }
+        else if session.finishedUnseen { session.finishedUnseen = false; onTileChange?(session) }
     }
 
     /// How long a finished agent stays marked as done before it reads as plain idle.
@@ -800,7 +820,7 @@ final class SessionStore: ObservableObject {
             // A later turn has its own mark and its own timer.
             guard let session, session.finishedUnseen, session.stateChangedAt == finishedAt else { return }
             session.finishedUnseen = false
-            self?.onStatusChange?()
+            self?.onTileChange?(session)
         }
     }
 
@@ -822,14 +842,23 @@ final class SessionStore: ObservableObject {
     /// that would replace it with whatever this run has started so far.
     var mayPersist: Bool { persists && restoration.isLoaded && !restoration.savingHeld }
 
+    /// Saves the sessions as they are 0.3 s from now, once for everything that asks until then:
+    /// gathering every session's spec costs the main thread, and one change often asks several
+    /// times. Later asks don't push it back, so a crash loses no more than those 0.3 s.
     func persist() {
-        guard mayPersist else { return }
-        persistWork?.cancel()
-        let specs = savedSpecs, unreadable = restoration.unreadable
-        let url = stateFile
-        let work = DispatchWorkItem { Self.write(specs, unreadable: unreadable, to: url) }
+        guard mayPersist, persistWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.writeSessions() }
+        }
         persistWork = work
-        Self.persistQueue.asyncAfter(deadline: .now() + 0.3, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func writeSessions() {
+        persistWork = nil
+        guard mayPersist else { return }
+        let specs = savedSpecs, unreadable = restoration.unreadable, url = stateFile
+        Self.persistQueue.async { Self.write(specs, unreadable: unreadable, to: url) }
     }
 
     /// Quitting: writes the sessions now instead of after persist's debounce, once any write
@@ -916,6 +945,36 @@ final class SessionStore: ObservableObject {
         let taken = labelsInUse(excluding: id, formerToo: formerToo).union(launchLabels.occupied(excluding: id))
         return SessionLabelReservations.available(base, taken: taken)
     }
+}
+
+/// What sits where in the sidebar: agents by project with their helpers and browsers under them,
+/// then what belongs to no agent.
+@MainActor
+struct SidebarGroups {
+    let projects: [(name: String, agents: [TerminalSession])]
+    private(set) var utilities: [TerminalSession] = []
+    private(set) var looseBrowsers: [TerminalSession] = []
+    private var helpersByAgent: [UUID: [TerminalSession]] = [:]
+    private var browsersByAgent: [UUID: [TerminalSession]] = [:]
+
+    init(sessions: [TerminalSession], projects: [(name: String, agents: [TerminalSession])]) {
+        self.projects = projects
+        let agents = Set(sessions.filter { $0.kind.isAgent && !$0.isSumi }.map(\.id))
+        for session in sessions {
+            if let agent = session.spec.chromeHelperFor { helpersByAgent[agent, default: []].append(session) }
+            if session.kind == .browser {
+                let owner = session.spec.owner
+                if let owner { browsersByAgent[owner, default: []].append(session) }
+                // Sumi has no row, so its browsers are loose too.
+                if !(owner.map(agents.contains) ?? false) { looseBrowsers.append(session) }
+            } else if !session.kind.isAgent {
+                utilities.append(session)
+            }
+        }
+    }
+
+    func chromeHelpers(of agent: TerminalSession) -> [TerminalSession] { helpersByAgent[agent.id] ?? [] }
+    func browsers(of agent: TerminalSession) -> [TerminalSession] { browsersByAgent[agent.id] ?? [] }
 }
 
 /// Pending sessions use the same address space as sessions already on screen.

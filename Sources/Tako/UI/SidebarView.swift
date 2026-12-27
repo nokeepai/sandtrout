@@ -10,6 +10,7 @@ struct SidebarView: View {
     @State private var showsClosed = false
 
     var body: some View {
+        let groups = store.sidebarGroups
         VStack(spacing: 0) {
             SidebarTopBar(toggle: actions.toggleSidebar)
             Composer(place: ComposerPlace(store), actions: actions)
@@ -29,26 +30,26 @@ struct SidebarView: View {
                                            resume: { store.continueInterrupted() }, dismiss: { store.dismissInterrupted() })
                                 .padding(.top, Space.m)
                         }
-                        ForEach(store.projects, id: \.name) { project in
+                        ForEach(groups.projects, id: \.name) { project in
                             header(project.name, count: project.agents.count)
                             ForEach(project.agents) { session in
                                 AgentRow(session: session, store: store, actions: actions)
                                     .id(session.id)
-                                ForEach(store.chromeHelpers(ownedBy: session)) { helper in
+                                ForEach(groups.chromeHelpers(of: session)) { helper in
                                     AgentRow(session: helper, store: store, actions: actions).id(helper.id).padding(.leading, Space.l)
                                 }
-                                ForEach(store.browsers(ownedBy: session)) { browser in
+                                ForEach(groups.browsers(of: session)) { browser in
                                     UtilityRow(session: browser, store: store, actions: actions, nested: true).id(browser.id)
                                 }
                             }
                         }
-                        if !store.looseBrowsers.isEmpty {
-                            header("Browsers", count: store.looseBrowsers.count)
-                            ForEach(store.looseBrowsers) { UtilityRow(session: $0, store: store, actions: actions).id($0.id) }
+                        if !groups.looseBrowsers.isEmpty {
+                            header("Browsers", count: groups.looseBrowsers.count)
+                            ForEach(groups.looseBrowsers) { UtilityRow(session: $0, store: store, actions: actions).id($0.id) }
                         }
-                        if !store.utilities.isEmpty {
-                            header("Servers and shells", count: store.utilities.count)
-                            ForEach(store.utilities) { UtilityRow(session: $0, store: store, actions: actions).id($0.id) }
+                        if !groups.utilities.isEmpty {
+                            header("Servers and shells", count: groups.utilities.count)
+                            ForEach(groups.utilities) { UtilityRow(session: $0, store: store, actions: actions).id($0.id) }
                         }
                         if !store.recentlyClosed.isEmpty { recentlyClosed }
                         if store.sessions.isEmpty && store.recentlyClosed.isEmpty && !store.restoration.isUnderWay {

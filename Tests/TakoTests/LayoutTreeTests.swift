@@ -58,6 +58,58 @@ final class LayoutTreeTests: XCTestCase {
         XCTAssertEqual(tree.root, LayoutTree.balanced(Array(order.prefix(2)), aspect: 1.5))
     }
 
+    /// `reconcile` as it was when it searched the whole tree for every ID.
+    private func reconciledByWalking(_ tree: LayoutTree, visible order: [UUID]) -> LayoutTree {
+        var tree = tree
+        guard tree.customized, let current = tree.root else {
+            tree.root = LayoutTree.balanced(order, aspect: bounds.width / bounds.height)
+            return tree
+        }
+        var node: LayoutNode? = current
+        for id in current.leaves where !order.contains(id) { node = node.flatMap { LayoutTree.removing(id, from: $0) } }
+        for id in order where !(node?.contains(id) ?? false) {
+            node = node.map { LayoutTree.inserting(id, into: $0, bounds: bounds) } ?? .leaf(id)
+        }
+        tree.root = node
+        if node == nil { tree.customized = false }
+        return tree
+    }
+
+    /// Splits with uneven weights, nested up to a few levels.
+    private func randomNode(_ ids: ArraySlice<UUID>, axis: LayoutAxis) -> LayoutNode {
+        guard ids.count > 1 else { return .leaf(ids[ids.startIndex]) }
+        let cut = Int.random(in: (ids.startIndex + 1)..<ids.endIndex)
+        let next: LayoutAxis = axis == .horizontal ? .vertical : .horizontal
+        let halves = [ids[..<cut], ids[cut...]]
+        // Halves of one size would tie for "largest tile", which either version may break its own way.
+        return .split(axis: axis, weights: halves.map { _ in Double.random(in: 0.2...3) },
+                      children: halves.map { randomNode($0, axis: next) })
+    }
+
+    func testReconcilingMatchesASearchOfTheWholeTree() {
+        for round in 0..<300 {
+            let tiles = ids(Int.random(in: 1...10))
+            let tree = LayoutTree(root: randomNode(tiles[...], axis: .horizontal), customized: round % 5 != 0)
+            // At most one new tile: the halves of a split tile are exactly equal, so a second one
+            // could go to either.
+            let kept = tiles.filter { _ in Int.random(in: 0..<4) > 0 }
+            var order = (kept + ids(round % 2)).shuffled()
+            if let first = order.first { order.append(first) }
+            if !tree.customized { order = Array(order.dropLast()) }
+            var reconciled = tree
+            reconciled.reconcile(visible: order, in: bounds)
+            XCTAssertEqual(reconciled, reconciledByWalking(tree, visible: order))
+        }
+    }
+
+    func testReconcilingTheSameTilesLeavesTheTreeAlone() {
+        let tiles = ids(6)
+        let tree = LayoutTree(root: randomNode(tiles[...], axis: .vertical), customized: true)
+        var reconciled = tree
+        reconciled.reconcile(visible: tiles.shuffled(), in: bounds)
+        XCTAssertEqual(reconciled, tree)
+    }
+
     func testDraggingADividerResizesAndSticks() throws {
         var tree = LayoutTree()
         let order = ids(2)

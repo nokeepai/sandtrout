@@ -50,6 +50,7 @@ struct NewSessionView: View {
     /// Why this Mac has no room for one more agent right now; nil when it has.
     @State private var shortOfRoom: String?
     @StateObject private var models = ModelPicker()
+    @StateObject private var signIns = SignInEmails()
     @FocusState private var focus: Field?
 
     private enum Field { case label, command }
@@ -80,10 +81,12 @@ struct NewSessionView: View {
 
     private var launchBlock: LaunchBlock? {
         let account = self.account
+        // The default account never warns about its sign-in, so nothing is read for it.
+        let signedIn = account.map { $0.isDefault || signIns.email(of: $0) != nil } ?? true
         return LaunchBlock.check(kind: draft.kind,
                                  installed: installedKinds.map { $0.contains(draft.kind) } ?? installed.isInstalled(draft.kind),
                                  accountName: account?.name ?? "Default", isDefaultAccount: account?.isDefault ?? true,
-                                 signedIn: account.map { AccountStore.signedInEmail($0) != nil } ?? true)
+                                 signedIn: signedIn)
     }
 
     var body: some View {
@@ -179,6 +182,13 @@ struct NewSessionView: View {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
+        .task {
+            // Someone may sign in, in a terminal or a browser, while this is open.
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                await signIns.refresh()
+            }
+        }
         .task(id: modelPlace) { await models.load(modelPlace) }
         .task(id: draft.cwd) {
             let folder = draft.cwd
@@ -210,7 +220,7 @@ struct NewSessionView: View {
                     get: { accountID },
                     set: { draft.account = $0 })) {
                     ForEach(AccountStore.shared.accounts(for: draft.kind)) { account in
-                        Text(account.name + (AccountStore.signedInEmail(account).map { " · \($0)" } ?? " · not signed in"))
+                        Text(account.name + (signIns.email(of: account).map { " · \($0)" } ?? " · not signed in"))
                             .tag(account.id)
                     }
                 }

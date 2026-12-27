@@ -119,11 +119,15 @@ final class DetachedTiles: NSObject, NSWindowDelegate {
 
     /// Keeps window titles in step with renames, and the attention marker with status.
     func refresh() {
-        for tile in tiles.values {
-            tile.refreshAttention()
-            let title = "@" + tile.session.label
-            if tile.window?.title != title { tile.window?.title = title }
-        }
+        for tile in tiles.values { refresh(tile.session) }
+    }
+
+    /// The same for one session, if it has a window here.
+    func refresh(_ session: TerminalSession) {
+        guard let tile = tiles[session.id] else { return }
+        tile.refreshAttention()
+        let title = "@" + session.label
+        if tile.window?.title != title { tile.window?.title = title }
     }
 
     // MARK: - NSWindowDelegate
