@@ -36,6 +36,14 @@ final class SleeperSurface: NSView, SessionSurface {
     override func keyDown(with event: NSEvent) {
         if events?.surfaceInterceptsKey(event) != true { super.keyDown(with: event) }
     }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        events?.surfaceFocused()
+    }
+
+    /// The Edit menu's Paste. The terminal decides whether it wakes the agent or is a draft.
+    @objc func paste(_ sender: Any?) { (open?() as? TerminalSurfaceView)?.paste(sender) }
 }
 
 /// Opens the terminals of sleepers that came on screen. Switching to the grid can show ten at
@@ -46,6 +54,7 @@ private enum SleeperLine {
     private static var waiting: [SleeperSurface] = []
 
     static func show(_ sleeper: SleeperSurface) {
+        guard !waiting.contains(where: { $0 === sleeper }) else { return }
         if waiting.isEmpty, SurfacePtys.hasSettled() { _ = sleeper.open?(); return }
         waiting.append(sleeper)
         if waiting.count == 1 { Task { await openInTurn() } }

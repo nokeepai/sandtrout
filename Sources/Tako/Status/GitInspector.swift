@@ -238,7 +238,9 @@ func gitResult(_ arguments: [String], timeout: TimeInterval = 15, environment ex
     do { result = try ChildProcess.run(process, capturesErrors: true, timeout: timeout, limit: limit) } catch {
         return GitResult(errors: "couldn't start git: \(error.localizedDescription)")
     }
-    return GitResult(output: String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
+    let output = String(decoding: result.output, as: UTF8.self)
+    // Records that end in NUL are exact: a file's name can start with a space.
+    return GitResult(output: arguments.contains("-z") ? output : output.trimmingCharacters(in: .whitespacesAndNewlines),
                      errors: String(decoding: result.errors, as: UTF8.self), exitCode: result.exitCode, timedOut: result.timedOut,
                      wroteTooMuch: result.wroteTooMuch)
 }

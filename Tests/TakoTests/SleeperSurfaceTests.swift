@@ -88,6 +88,13 @@ final class SleeperSurfaceTests: XCTestCase {
         XCTAssertEqual(made.map(\.typed), [["ls"]])
     }
 
+    func testPastingIntoItMakesTheTerminal() throws {
+        let session = sleeper()
+        try XCTUnwrap(session.surface as? SleeperSurface).paste(nil)
+        XCTAssertEqual(made.count, 1)
+        XCTAssertTrue(session.hasTerminal)
+    }
+
     func testAClosedSleeperNeverStartsAShell() {
         let session = sleeper(), standIn = session.surface
         session.terminate()

@@ -188,7 +188,10 @@ enum Checkpoints {
         }
         if let head = place.head { arguments += ["-p", head] }
         let author = Git.identity.merging(["GIT_COMMITTER_DATE": "\(Int(date.timeIntervalSince1970)) +0000"]) { _, new in new }
-        return Git.run(arguments, at: path, environment: extra.merging(author) { _, new in new })
+        let commit = Git.run(arguments, at: path, environment: extra.merging(author) { _, new in new })
+        // Git may have cleaned up a remembered tree: the next snapshot writes it again.
+        if commit == nil { SlowSnapshot.remove(place.gitDir) }
+        return commit
     }
 
     /// Runs `body` with Git writing new objects to a scratch store layered over the repository's

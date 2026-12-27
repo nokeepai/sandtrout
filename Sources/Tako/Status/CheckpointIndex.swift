@@ -207,6 +207,8 @@ struct GitIndex {
             guard (65...90).contains(bytes[at]) else { return nil }
             at += 8 + Int(Self.number(bytes, at + 4))
         }
+        // Cut short, or not laid out as expected.
+        guard at == end else { return nil }
         self.entries = entries
     }
 

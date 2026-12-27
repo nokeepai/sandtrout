@@ -238,6 +238,7 @@ final class HookServer: @unchecked Sendable {
             case .incomplete: continue
             case .invalid: return .malformed
             case .complete(let head):
+                guard head.bodyStart <= maxHeadBytes else { return .tooLarge }
                 // Auth comes from the headers, so an unauthorized sender is dropped before its body is read.
                 guard let caller = authorizedCaller(head.request) else { return .unauthorized }
                 let body = caller.isRemote ? maxRemoteBytes : maxRequestBytes

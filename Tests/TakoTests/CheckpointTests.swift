@@ -413,6 +413,27 @@ final class CheckpointTests: XCTestCase {
         XCTAssertFalse(exists(".git/" + SlowSnapshot.fileName))
     }
 
+    func testAnIndexCutShortIsNotRead() throws {
+        XCTAssertNotNil(git("add", "-A"))
+        let bytes = [UInt8](try Data(contentsOf: URL(fileURLWithPath: repo + "/.git/index")))
+        let index = try XCTUnwrap(GitIndex(bytes))
+        XCTAssertNotNil(GitIndex(index.encoded))
+        // An extension that says it is longer than what is there.
+        var cut = index.encoded
+        cut.insert(contentsOf: Array("TREE".utf8) + [0, 0, 0, 9, 1], at: cut.count - 20)
+        XCTAssertNil(GitIndex(cut))
+    }
+
+    func testARememberedTreeGitCleanedUpIsForgotten() throws {
+        let place = try XCTUnwrap(Checkpoints.Place(at: repo))
+        try write("new.txt", "new\n")
+        for _ in 0..<2 { _ = try Checkpoints.writeTree(at: repo, place: place, slowAfter: 0).get() }
+        XCTAssertTrue(exists(".git/" + SlowSnapshot.fileName))
+        XCTAssertNotNil(git("prune", "--expire=now"))
+        _ = Checkpoints.snapshot(at: repo, message: "x")
+        XCTAssertNotNil(Checkpoints.snapshot(at: repo, message: "x"))
+    }
+
     func testAnOpenSessionKeepsItsLatestTurns() throws {
         let commit = try XCTUnwrap(Checkpoints.snapshot(at: repo, message: "x"))
         let last = Checkpoints.mostTurns + Checkpoints.trimStep - 1

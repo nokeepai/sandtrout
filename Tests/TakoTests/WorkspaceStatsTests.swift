@@ -171,6 +171,9 @@ final class WorkspaceStatsTests: XCTestCase {
         fixture.write(tree, "moved.txt\nx", "x\n")
         fixture.git(tree, "add", "-A")
         XCTAssertEqual(stats.changedPaths(target)?.contains("moved.txt\nx"), true, "a name is never quoted")
+        fixture.write(tree, " first.txt", "x\n")
+        fixture.git(tree, "add", "-A")
+        XCTAssertEqual(stats.changedPaths(target)?.first, " first.txt", "a name keeps its spaces")
         XCTAssertNil(stats.changedPaths(self.target(tree + "-gone")))
     }
 
