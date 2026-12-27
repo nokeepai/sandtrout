@@ -109,6 +109,25 @@ final class CheckpointLargeFileTests: XCTestCase {
         XCTAssertEqual(restored.left, [.init(path: "grows.bin", reason: .changed), .init(path: "shrinks.bin", reason: .changed)])
     }
 
+    /// Remembered from an earlier snapshot while it was small, or not there yet.
+    func testARememberedFileThatGrowsIsLeftOut() throws {
+        for index in 0..<120 { try small("gen/f\(index).txt", "\(index)\n") }
+        // A file written this very second isn't remembered.
+        Thread.sleep(forTimeInterval: 1.1)
+        XCTAssertTrue(files(in: try start()).contains("gen/f7.txt"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: full(".git/" + UntrackedCache.fileName)))
+        try put("gen/f7.txt", big(1))
+        try put("gen/new.bin", big(2))
+        let grown = try start()
+        XCTAssertEqual(files(in: grown).count, 120, "README.md and the 119 that are still small")
+        XCTAssertFalse(files(in: grown).contains("gen/f7.txt"))
+        XCTAssertEqual(Set(try XCTUnwrap(Checkpoints.skipped(in: grown, at: repo)).map(\.path)), ["gen/f7.txt", "gen/new.bin"])
+        try small("gen/f7.txt", "small again\n")
+        let shrunk = try start()
+        XCTAssertEqual(Git.run(["show", shrunk + ":gen/f7.txt"], at: repo), "small again")
+        XCTAssertEqual(try XCTUnwrap(Checkpoints.skipped(in: shrunk, at: repo)).map(\.path), ["gen/new.bin"])
+    }
+
     /// A large file sits where the checkpoint had a folder, and the other way round.
     func testRevertNeverClearsALargeFileOutOfTheWay() throws {
         try small("data/a.txt", "a\n")

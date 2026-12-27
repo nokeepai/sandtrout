@@ -18,6 +18,15 @@ extension Checkpoints {
         let modified: Int64
     }
 
+    /// Why a turn has no checkpoint, for the agent's timeline; nil when it isn't worth a line (a
+    /// folder outside Git).
+    static func describe(_ problem: SnapshotProblem) -> String? {
+        guard case .tooMuch(let files, let bytes) = problem else { return nil }
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return "This turn's checkpoint wasn't saved: \(files) new files (\(size)) that Git doesn't track are too many. "
+            + "Add generated folders to .gitignore."
+    }
+
     /// A checkpoint and what it left out.
     struct Snapshot {
         let commit: String
@@ -70,25 +79,34 @@ extension Checkpoints {
 
     // MARK: - What a checkpoint leaves out
 
-    /// Untracked, not ignored files over `largeFile`, by the index in `environment`. Nil when Git
-    /// can't list them.
-    static func largeUntracked(at path: String, root: String, environment: [String: String], excluding: [String]) -> [Skipped]? {
+    /// A file Git doesn't track or ignore, as it is now.
+    struct Untracked {
+        /// From the repository root; ends in "/" for a folder with its own repository.
+        let path: String
+        /// Nil when there is nothing by that name.
+        let info: stat?
+
+        var bytes: Int64 { info.map { Int64($0.st_size) } ?? 0 }
+        private func isKind(_ kind: mode_t) -> Bool { info.map { $0.st_mode & S_IFMT == kind } ?? false }
+        /// Its record, when it is too large for a checkpoint.
+        var skipped: Skipped? { isKind(S_IFREG) && bytes > Checkpoints.largeFile ? info.map { Skipped(path: path, info: $0) } : nil }
+        /// A file or a link that a checkpoint stores.
+        var isSaved: Bool { (isKind(S_IFREG) && bytes <= Checkpoints.largeFile) || isKind(S_IFLNK) }
+    }
+
+    /// Untracked, not ignored files by the index in `environment`. Nil when Git can't list them.
+    static func untracked(at path: String, root: String, environment: [String: String], excluding: [String]) -> [Untracked]? {
         let arguments = ["ls-files", "--others", "--exclude-standard", "-z", "--full-name", "--", ":/"] + excluding
         guard let listing = Git.run(arguments, at: path, environment: environment, trim: false) else { return nil }
-        return listing.split(separator: "\0").compactMap { name in
-            skippedFile(String(name), root: root).flatMap { $0.bytes > largeFile ? $0 : nil }
+        return listing.split(separator: "\0").map { name in
+            Untracked(path: String(name), info: fileInfo((root as NSString).appendingPathComponent(String(name))))
         }
     }
 
     /// The regular file at `path` as it is now; nil when there is none.
     static func skippedFile(_ path: String, root: String) -> Skipped? {
         guard let info = fileInfo((root as NSString).appendingPathComponent(path)), info.st_mode & S_IFMT == S_IFREG else { return nil }
-        #if canImport(Darwin)
-        let modified = info.st_mtimespec
-        #else
-        let modified = info.st_mtim
-        #endif
-        return Skipped(path: path, bytes: Int64(info.st_size), modified: Int64(modified.tv_sec) * 1_000_000_000 + Int64(modified.tv_nsec))
+        return Skipped(path: path, info: info)
     }
 
     /// `lstat`: a link is itself, not what it points to.
@@ -198,5 +216,12 @@ extension Checkpoints {
             parent = (parent as NSString).deletingLastPathComponent
         }
         return false
+    }
+}
+
+extension Checkpoints.Skipped {
+    init(path: String, info: stat) {
+        let modified = FileTime.modified(info)
+        self.init(path: path, bytes: Int64(info.st_size), modified: modified.seconds * 1_000_000_000 + modified.nanoseconds)
     }
 }
