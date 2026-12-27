@@ -64,6 +64,11 @@ final class SessionStore: ObservableObject {
     /// Called when a session's status changes. It can change which tiles show (grid hides exited
     /// sessions) and their chrome, but must not pull keyboard focus away from where the user is.
     var onStatusChange: (() -> Void)?
+    /// Called instead when a change shows only on that session's own tile, which is nearly all of
+    /// them: agents change state many times a minute, and none of the other tiles need a look.
+    var onTileChange: ((TerminalSession) -> Void)?
+    /// A session started without being selected waits for the next status change to get its tile.
+    private var arrangementDue = false
     var onRemove: ((TerminalSession) -> Void)?
     var onSearchUpdate: ((TerminalSession, Int?, Int?, Bool) -> Void)?
     var onMentionRequest: ((TerminalSession) -> Void)?
@@ -498,7 +503,7 @@ final class SessionStore: ObservableObject {
             self?.childWillChange(id)
         }
         onSurfaceChange?(session)
-        if select { self.select(session) }
+        if select { self.select(session) } else { arrangementDue = true }
         persist()
         if session.kind.isAgent, session.state == .starting { onAgentStarting?() }
         if !resume { startDevServerIfConfigured(for: session, config: prepared.config) } else { loadTurns(session) }
@@ -712,7 +717,7 @@ final class SessionStore: ObservableObject {
         turnStateChanged(session)
         notifier.updateBadge(count: attentionCount)
         if previous == .working { markFinished(session) }
-        onStatusChange?()
+        statusChanged(session, from: previous)
         chromeHelpers.stateChanged(session)
         // Sumi hears nothing of a Chrome helper: what it says comes from the user's signed-in pages.
         if !session.isChromeHelper { reportToSumi(session, from: previous) }
@@ -756,6 +761,15 @@ final class SessionStore: ObservableObject {
         }
     }
 
+    /// The grid hides exited sessions, so exiting (and coming back) moves tiles; no other state does.
+    private func statusChanged(_ session: TerminalSession, from previous: AgentState) {
+        var wasExited = false
+        if case .exited = previous { wasExited = true }
+        guard arrangementDue || wasExited != isExited(session) else { onTileChange?(session); return }
+        arrangementDue = false
+        onStatusChange?()
+    }
+
     /// The last agent of a race just finished.
     private func raceFinished(_ session: TerminalSession) -> Bool {
         let siblings = raceSiblings(of: session)
@@ -775,14 +789,14 @@ final class SessionStore: ObservableObject {
     /// The user is looking at this session: on the canvas while the app is active, or in a
     /// detached window that is the key window.
     func userIsLooking(at session: TerminalSession) -> Bool {
-        (visibleIDs.contains(session.id) && NSApp.isActive)
+        (NSApp.isActive && visibleIDs.contains(session.id))
             || (session.isDetached && session.surface.window?.isKeyWindow == true)
     }
 
     /// Clicking into a tile's terminal makes it the selected session.
     func sessionFocused(_ session: TerminalSession) {
         if selectedID != session.id { select(session) }
-        else if session.finishedUnseen { session.finishedUnseen = false; onStatusChange?() }
+        else if session.finishedUnseen { session.finishedUnseen = false; onTileChange?(session) }
     }
 
     /// How long a finished agent stays marked as done before it reads as plain idle.
@@ -800,7 +814,7 @@ final class SessionStore: ObservableObject {
             // A later turn has its own mark and its own timer.
             guard let session, session.finishedUnseen, session.stateChangedAt == finishedAt else { return }
             session.finishedUnseen = false
-            self?.onStatusChange?()
+            self?.onTileChange?(session)
         }
     }
 

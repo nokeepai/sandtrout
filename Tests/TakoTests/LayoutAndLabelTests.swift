@@ -104,6 +104,41 @@ final class LayoutAndLabelTests: XCTestCase {
     }
 
     @MainActor
+    func testOnlyTheChangedTileRefreshesUnlessTilesCanMove() {
+        let sessions = ["one", "two", "three"].map {
+            TerminalSession(spec: LaunchSpec(label: $0, kind: .shell, cwd: "/tmp"), resume: false)
+        }
+        defer { sessions.forEach { $0.terminate() } }
+        let store = SessionStore(previewSessions: sessions)
+        sessions.forEach { $0.store = store }
+        var passes = 0, refreshed: [UUID] = []
+        store.onStatusChange = { passes += 1 }
+        store.onTileChange = { refreshed.append($0.id) }
+
+        sessions[1].apply(.processStarted, source: "test", force: .working)
+        sessions[1].apply(.processStarted, source: "test", force: .idle)
+        sessions[2].apply(.processStarted, source: "test", force: .needsInput("a question"))
+        XCTAssertEqual(refreshed, [sessions[1].id, sessions[1].id, sessions[2].id])
+        XCTAssertEqual(passes, 0, "every tile stays where it is")
+
+        refreshed = []
+        sessions[1].apply(.processStarted, source: "test", force: .exited(0))
+        XCTAssertFalse(store.visibleIDs.contains(sessions[1].id))
+        sessions[1].apply(.processStarted, source: "test", force: .working)
+        XCTAssertTrue(store.visibleIDs.contains(sessions[1].id))
+        XCTAssertEqual(passes, 2, "an exit and a return both move tiles")
+        XCTAssertEqual(refreshed, [])
+
+        // Started in the background: it gets its tile with the next change of any session.
+        let late = store.create(LaunchSpec(label: "late", kind: .shell, cwd: "/tmp"), select: false)
+        defer { late.terminate() }
+        passes = 0
+        sessions[0].apply(.processStarted, source: "test", force: .working)
+        sessions[0].apply(.processStarted, source: "test", force: .idle)
+        XCTAssertEqual(passes, 1)
+    }
+
+    @MainActor
     func testStatusRefreshPreservesTextFieldFocus() {
         let session = TerminalSession(spec: LaunchSpec(label: "focus-test", kind: .shell, cwd: "/tmp"), resume: false)
         defer { session.terminate() }

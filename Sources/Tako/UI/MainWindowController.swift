@@ -294,6 +294,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         store.onArrangementChange = { [weak self] in self?.arrange(takeFocus: true) }
         store.onArrangeTiles = { [weak self] root in self?.terminalArea.setTree(root, for: .grid) }
         store.onStatusChange = { [weak self] in self?.arrange(takeFocus: false) }
+        store.onTileChange = { [weak self] session in self?.refreshTile(of: session) }
         store.confirmHandler = { [weak self] title, message, completion in
             guard let self else { completion(false); return }
             // Taken back when the agent that asked gives up (SessionStore+HeldQuestion).
@@ -373,6 +374,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         terminalArea.apply(mode: store.layout, visible: store.visibleIDs, focused: store.selectedID, takeFocus: takeFocus)
         updateShelfButton()
         terminalArea.refreshAttention()
+        updateTitle()
+        detachedTiles.refresh()
+    }
+
+    /// One session's status changed and every tile stays where it is.
+    private func refreshTile(of session: TerminalSession) {
+        // Nothing would take a key: the full pass gives the keyboard back to the focused tile.
+        if let window, Self.keyboardIsLost(in: window) { return arrange(takeFocus: false) }
+        terminalArea.refreshAttention(for: session.id)
+        detachedTiles.refresh(session)
+        updateTitle()
+    }
+
+    private func updateTitle() {
         let title: String, subtitle: String
         if let session = store.selected {
             title = "@" + session.label
@@ -384,7 +399,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         // Setting these relayouts the titlebar even when unchanged.
         if window?.title != title { window?.title = title }
         if window?.subtitle != subtitle { window?.subtitle = subtitle }
-        detachedTiles.refresh()
     }
 
     func showSearch() {
