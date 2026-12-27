@@ -76,6 +76,8 @@ extension SessionStore {
     /// A closed session no longer overlaps anyone.
     func forgetOverlaps(with session: TerminalSession) {
         for other in sessions where other.overlaps[session.id] != nil { other.overlaps[session.id] = nil }
+        let workspace = session.spec.workPath
+        if !sessions.contains(where: { $0.id != session.id && $0.spec.workPath == workspace }) { overlapWatch.notes.forget(workspace) }
     }
 
     private func scheduleOverlapScan(_ repo: String) {

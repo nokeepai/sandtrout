@@ -583,6 +583,8 @@ final class SessionStore: ObservableObject {
         forgetOverlaps(with: session)
         agentToolsSessionClosed(session)
         startupHealth.forget(session.id)
+        notifier.sessionClosed(session)
+        sumiBrain.longWaitsTold[session.id] = nil
         // Reopened, it comes back under the same id: nothing said about it before holds then.
         sumiConsent.forget(prefix: "\(session.id)|")
         sumiHeard[session.id] = nil
@@ -1024,6 +1026,8 @@ enum SessionLaunchPreparation {
         guard spec.kind.isAgent else { return PreparedSessionLaunch(spec: spec, config: nil, error: nil) }
         return await withCheckedContinuation { continuation in
             queue.async {
+                // Its wrapper, hooks and MCP config are written in the background at launch.
+                AgentIntegration.waitUntilInstalled()
                 continuation.resume(returning: resolve(spec, resume: resume, worktree: worktree,
                                                        isolateIfPossible: isolateIfPossible))
             }

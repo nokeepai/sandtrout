@@ -359,13 +359,11 @@ final class BoxPortsTests: XCTestCase {
         var connections = 0
         let link = ControlLink(endpoint: endpoint, configPath: "/none", socketPath: socket, localPort: { 1 },
                                ssh: bin.appendingPathComponent("ssh").path) { connections += 1 }
-        let ports = CloudPorts { _, action, forward in await link.forward(action, forward) }
+        // Whatever else listens on this Mac meanwhile, these numbers count as free.
+        let ports = CloudPorts(isFree: { _ in true }, isShared: { _ in false }) { _, action, forward in await link.forward(action, forward) }
         link.onDrop = { ports.dropped(box: self.box) }
         defer { link.stop() }
-        // Numbers nothing on this Mac holds, as the system would hand them out.
-        let held = try [listen("127.0.0.1"), listen("127.0.0.1")]
-        let (web, api) = (held[0].port, held[1].port)
-        held.forEach { close($0.fd) }
+        let web: UInt16 = 5173, api: UInt16 = 4321
         var card: [Int] = [], other: [Int] = [], shut: [Int] = [], notes: [String] = []
         let agents = [CloudPorts.Agent(id: UUID(), names: ["tako-a"], show: { card = $0; shut = $1.map(\.remote) }, note: { notes.append($0) }),
                       .init(id: UUID(), names: ["tako-b", "B"], show: { open, _ in other = open })]
@@ -379,7 +377,7 @@ final class BoxPortsTests: XCTestCase {
         XCTAssertEqual(shut, [Int(web)], "the card shows it")
         XCTAssertEqual(card, [])
         XCTAssertNil(ForwardedPorts.entry(Int(web)))
-        XCTAssertTrue(LocalPorts.isFree(web))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path + "/ssh.log"), "nothing is opened unasked")
         let opened = [await ports.open(web, box: box), await ports.open(api, box: box), await ports.open(3000, box: box), await ports.open(web, box: "bx_other")]
         XCTAssertEqual(opened, [Int(web), Int(api), nil, nil], "only what an agent listens on, on its own box")
         XCTAssertEqual(shut, [])

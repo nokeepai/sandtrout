@@ -12,6 +12,7 @@ extension SessionStore {
     func collectLeftoverWork() {
         // A saved session that couldn't be read still needs its worktree and checkpoints.
         guard persists, !restoration.hidesSessions else { return }
+        collectOldFiles()
         let known = leftoverKnowledge()
         let specs = knownSpecs + recentlyClosed
         let (keep, closed) = (openSessionIDs, closedSessionDates)
@@ -33,12 +34,28 @@ extension SessionStore {
     func pruneOldCheckpoints() {
         // Before the saved sessions are read, every open agent would look closed.
         guard persists, restoration.isLoaded, !restoration.hidesSessions else { return }
+        collectOldFiles()
         let specs = knownSpecs + recentlyClosed
         let (keep, closed) = (openSessionIDs, closedSessionDates)
         WorktreeJanitor.queue.async { [weak self] in
             let roots = Self.repositoryRoots(records: WorktreeLedger.load(), specs: specs)
             CheckpointJanitor.collect(roots: roots, keep: keep, closed: closed, stillOpen: { self?.openSessionIDsNow() })
         }
+    }
+
+    /// Files in ~/.tako no open or reopenable session needs. Both callers have checked that every
+    /// saved session is known.
+    private func collectOldFiles() {
+        let conversations = (knownSpecs + recentlyClosed).filter(\.kind.isAgent).map { spec -> SupportJanitor.Conversation in
+            let root = AccountStore.shared.given(spec.account, kind: spec.kind).homeDirectory
+            let cwds = [spec.workPath, expandTilde(spec.cwd)]
+            return .init(since: spec.createdAt) {
+                guard !spec.isCloud, let id = spec.agentSessionId, isSafeIdentifier(id) else { return nil }
+                return spec.kind.adapter?.transcriptFile(id: id, cwds: cwds, root: root)
+            }
+        }
+        let support = ControlPaths.supportDirectory
+        WorktreeJanitor.queue.async { SupportJanitor.collect(in: support, conversations: conversations) }
     }
 
     /// Sleeping agents are open: their CLI has quit, but they resume in the same tile. So are

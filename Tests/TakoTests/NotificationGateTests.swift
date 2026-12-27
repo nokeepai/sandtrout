@@ -22,6 +22,16 @@ final class NotificationGateTests: XCTestCase {
         guard case .deliver = gate.offer(item(a, "api", .finished), now: start + 120 + NotificationGate.repeatInterval) else { return XCTFail() }
     }
 
+    func testAClosedSessionIsForgottenButWhatItHadWaitingGoesOut() {
+        var gate = NotificationGate()
+        guard case .deliver = gate.offer(item(a, "api", .finished), now: start) else { return XCTFail() }
+        guard case .hold = gate.offer(item(b, "web", .finished), now: start + 1) else { return XCTFail() }
+        gate.forget(a)
+        gate.forget(b)
+        XCTAssertEqual(gate.flush(now: start + 6)?.sessionID, b)
+        guard case .deliver = gate.offer(item(a, "api", .finished), now: start + 20) else { return XCTFail("reopened, it starts anew") }
+    }
+
     func testNeedsYouStaysTimelyButDoesNotFlap() {
         var gate = NotificationGate()
         guard case .deliver = gate.offer(item(a, "api", .needsYou), now: start) else { return XCTFail() }
