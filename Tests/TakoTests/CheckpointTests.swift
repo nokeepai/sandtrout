@@ -407,7 +407,8 @@ final class CheckpointTests: XCTestCase {
         }
         XCTAssertNotNil(git("add", "-A"))
         XCTAssertEqual(try slowly(), treeFromScratch())
-        // Quick again: nothing left to look at first.
+        // Quick again on a changed workspace: nothing left to look at first.
+        try write("new.txt", "last\n")
         _ = try Checkpoints.writeTree(at: repo, place: place, slowAfter: 60).get()
         XCTAssertFalse(exists(".git/" + SlowSnapshot.fileName))
     }
