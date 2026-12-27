@@ -144,7 +144,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             store.rearmContinues()
             // Once restoring has settled: it runs the CLI once per account.
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { store.watchSignIns() }
-            LaunchTiming.watchRestore(store.sessions)
+            // One restored asleep may have no terminal yet, and none to wait for.
+            LaunchTiming.watchRestore(store.sessions.filter(\.hasTerminal))
             // Git over every repository: not while the agents are coming up.
             try? await Task.sleep(for: .seconds(10))
             store.collectLeftoverWork()
