@@ -32,26 +32,31 @@ enum PollPace {
     }
 }
 
-/// When the poll also reads diff numbers and work at risk: working agents and the one on screen
-/// about every 10 s, all agents about once a minute (idle ones also refresh on their Stop hook).
+/// When the poll also reads diff numbers and work at risk: the agents being looked at about every
+/// 10 s, other working ones every 20 s, all agents about once a minute. Every agent also refreshes
+/// on its Stop hook.
 /// Goes by the clock, not by counting polls, whose pace varies; it can't run more often than they do.
 struct DiffPace {
-    enum Turn { case activeAgents, everyAgent }
+    enum Turn { case shownAgents, activeAgents, everyAgent }
 
     /// Polls don't land exactly on the interval: one this close counts, instead of the next.
     private static let slack: TimeInterval = 1
+    private var shown: TimeInterval?
     private var active: TimeInterval?
     private var every: TimeInterval?
 
     /// What this poll should read. The first one only starts the clock: launch has enough to do.
     mutating func next(at now: TimeInterval) -> Turn? {
-        guard let active, let every else {
-            (self.active, self.every) = (now, now)
+        guard let shown, let active, let every else {
+            (self.shown, self.active, self.every) = (now, now, now)
             return nil
         }
-        guard now - active >= 10 - Self.slack else { return nil }
+        guard now - shown >= 10 - Self.slack else { return nil }
+        self.shown = now
+        let isEveryDue = now - every >= 60 - Self.slack
+        guard isEveryDue || now - active >= 20 - Self.slack else { return .shownAgents }
         self.active = now
-        guard now - every >= 60 - Self.slack else { return .activeAgents }
+        guard isEveryDue else { return .activeAgents }
         self.every = now
         return .everyAgent
     }

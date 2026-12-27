@@ -20,21 +20,24 @@ final class PollPaceTests: XCTestCase {
 
     /// Counting polls made "once a minute" 12 minutes while hidden on battery.
     func testDiffNumbersGoByTheClockWhateverThePollsPace() {
-        func turns(every poll: TimeInterval) -> (active: [TimeInterval], every: [TimeInterval]) {
+        func turns(every poll: TimeInterval) -> (shown: [TimeInterval], active: [TimeInterval], every: [TimeInterval]) {
             var pace = DiffPace()
-            var active: [TimeInterval] = [], every: [TimeInterval] = []
+            var shown: [TimeInterval] = [], active: [TimeInterval] = [], every: [TimeInterval] = []
             for now in stride(from: 0, through: 240, by: poll) {
                 switch pace.next(at: now) {
+                case .shownAgents?: shown.append(now)
                 case .activeAgents?: active.append(now)
                 case .everyAgent?: every.append(now)
                 case nil: break
                 }
             }
-            return (active, every)
+            return (shown, active, every)
         }
-        XCTAssertEqual(turns(every: 2.5).active.prefix(6), [10, 20, 30, 40, 50, 70])
+        XCTAssertEqual(turns(every: 2.5).shown.prefix(4), [10, 30, 50, 70])
+        XCTAssertEqual(turns(every: 2.5).active.prefix(4), [20, 40, 80, 100])
         XCTAssertEqual(turns(every: 2.5).every, [60, 120, 180, 240])
-        XCTAssertEqual(turns(every: 15).active.prefix(4), [15, 30, 45, 75])
+        XCTAssertEqual(turns(every: 15).shown.prefix(3), [15, 45, 75])
+        XCTAssertEqual(turns(every: 15).active.prefix(2), [30, 90])
         XCTAssertEqual(turns(every: 15).every, [60, 120, 180, 240])
         XCTAssertEqual(turns(every: 30).active, [30, 90, 150, 210])
         XCTAssertEqual(turns(every: 30).every, [60, 120, 180, 240])
