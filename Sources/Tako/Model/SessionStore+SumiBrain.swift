@@ -279,7 +279,7 @@ extension SessionStore {
         let kind = task.kind.flatMap(SessionKind.init(rawValue:)).flatMap { $0.isAgent ? $0 : nil } ?? Self.sumiKind
         let brief = (task.brief ?? task.title) + PlanResult.request(task.id)
         let id = task.id
-        Steward.shared.enqueueLaunch { Task { @MainActor [weak self] in
+        Steward.shared.enqueueLaunch(label: normalizeLabel(id)) { Task { @MainActor [weak self] in
             guard let self else { return }
             var spec = LaunchSpec(label: normalizeLabel(id + "-" + self.labelFromTask(task.title)), kind: kind, cwd: folder)
             spec.labelSource = .agent
@@ -287,7 +287,7 @@ extension SessionStore {
             // Nobody was asked about a paid box: in a cloud project it joins a running one or waits.
             CloudSessions.startsNoBox(spec.id)
             let briefed = await self.withTeamBoard(brief, folder: folder)
-            let child = await self.launch(spec, select: false, isolateIfPossible: true, task: briefed)
+            let child = await self.launch(spec, select: false, isolateIfPossible: true, task: briefed, admitted: true)
             child.record(.note, "Started by Sumi's plan (\(id))")
             self.showOpenedBySumi([child])
             guard let index = self.sumiBrain.plan.tasks.firstIndex(where: { $0.id == id }) else { return }

@@ -32,11 +32,11 @@ enum StewardRules {
         }
     }
 
-    /// Half the performance cores, halved again under pressure or heat, one when critical.
+    /// Half the performance cores, halved again under heat, one while memory is short.
     static func heavySlots(performanceCores: Int, pressure: MemoryPressure, thermal: Thermal) -> Int {
         let base = max(1, performanceCores / 2)
-        if pressure == .critical || thermal == .critical { return 1 }
-        if pressure == .warning || thermal == .serious { return max(1, base / 2) }
+        if pressure >= .warning || thermal == .critical { return 1 }
+        if thermal == .serious { return max(1, base / 2) }
         return base
     }
 }
@@ -60,17 +60,17 @@ enum Admission {
                 activeAgents: activeAgents, maxActiveAgents: maxActiveAgents) == nil
     }
 
-    /// Why one more agent has to wait, or nil when it fits. macOS's own pressure level decides:
-    /// "free" memory always looks low on a Mac (cache, compression), so headroom only counts
-    /// once pressure is up.
+    /// Why one more agent has to wait, or nil when it fits. `pressure` is the memory guard's level
+    /// (MemoryGauge): "free" memory always looks low on a Mac (cache, compression), so headroom
+    /// only counts once that is up. `spare` is what must be left over after the launch.
     static func blocker(available: UInt64, pressure: MemoryPressure, estimate: UInt64, reserved: Int = 0,
-                        activeAgents: Int, maxActiveAgents: Int?) -> String? {
+                        activeAgents: Int, maxActiveAgents: Int?, spare: UInt64 = 0) -> String? {
         if let maxActiveAgents, activeAgents + reserved >= maxActiveAgents {
             return "\(maxActiveAgents) agents are already working (the cap)"
         }
         switch pressure {
         case .normal: return nil
-        case .warning: return available >= estimate * UInt64(reserved + 1) ? nil : "memory is short"
+        case .warning: return available >= estimate * UInt64(reserved + 1) + spare ? nil : "memory is short"
         case .critical: return "memory is critically short"
         }
     }

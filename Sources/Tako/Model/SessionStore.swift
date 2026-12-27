@@ -109,6 +109,8 @@ final class SessionStore: ObservableObject {
     var resuming: Set<String> = []
     /// The last run's sessions on their way back (SessionStore+Restore).
     var restoration = Restoration()
+    /// Asked while sessions come back. Tests answer it themselves.
+    var memoryIsShort: @MainActor () -> Bool = { Steward.shared.isMemoryShort }
     /// Agents whose turn the last quit cut off and nobody has continued since; the sidebar offers to.
     @Published var interrupted: Set<UUID> = []
     /// Marks as last handed to disk, so an unchanged set isn't written again.
@@ -428,16 +430,16 @@ final class SessionStore: ObservableObject {
 
     /// Agents suspend while Git and workspace setup run on one background queue.
     /// Reserve addresses before suspending so a simultaneous launch or rename cannot take them.
+    /// While memory is short it waits for room first, unless the steward's queue has `admitted` it.
     @discardableResult
     func launch(_ spec: LaunchSpec, resume: Bool = false, select: Bool = true, worktree: Bool = false,
-                isolateIfPossible: Bool = false, task: String? = nil) async -> TerminalSession {
+                isolateIfPossible: Bool = false, task: String? = nil, admitted: Bool = false) async -> TerminalSession {
         var spec = labeled(spec, resume: resume)
         spec.label = launchLabels.reserve(spec.label, for: spec.id, occupied: labelsInUse(excluding: spec.id, formerToo: !resume))
+        defer { launchLabels.release(spec.id) }
+        if !admitted { await waitForRoom(spec) }
         launchingCount += 1
-        defer {
-            launchLabels.release(spec.id)
-            launchingCount -= 1
-        }
+        defer { launchingCount -= 1 }
         let prepared = await SessionLaunchPreparation.prepare(spec, resume: resume, worktree: worktree,
                                                              isolateIfPossible: isolateIfPossible)
         if !resume, prepared.spec.isCloud { return await finishOnBox(prepared) { finishLaunch($0, resume: false, select: select, task: task) } }
@@ -448,11 +450,10 @@ final class SessionStore: ObservableObject {
     func launchRacer(_ spec: LaunchSpec, select: Bool, task: String) async -> Result<TerminalSession, RaceRefusal> {
         var spec = labeled(spec)
         spec.label = launchLabels.reserve(spec.label, for: spec.id, occupied: labelsInUse(excluding: spec.id, formerToo: true))
+        defer { launchLabels.release(spec.id) }
+        await waitForRoom(spec)
         launchingCount += 1
-        defer {
-            launchLabels.release(spec.id)
-            launchingCount -= 1
-        }
+        defer { launchingCount -= 1 }
         let prepared = await SessionLaunchPreparation.prepare(spec, worktree: true)
         guard prepared.spec.hasOwnWorktree else { return .failure(RaceRefusal(why: prepared.isolationFailure ?? "no worktree was made")) }
         if prepared.spec.isCloud { return .success(await finishOnBox(prepared) { finishLaunch($0, resume: false, select: select, task: task) }) }

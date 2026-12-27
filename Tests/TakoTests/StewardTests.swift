@@ -65,11 +65,180 @@ final class StewardTests: XCTestCase {
         XCTAssertTrue(Admission.admits(available: plenty, pressure: .normal, estimate: 1, activeAgents: 3, maxActiveAgents: 4))
     }
 
+    // MARK: Memory guard
+
+    /// A whole second, so adding seconds to it is exact.
+    private let moment = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+    private func reading(_ pressure: MemoryPressure, _ share: Double, of ram: UInt64 = 24) -> MemoryReading {
+        MemoryReading(pressure: pressure, available: UInt64(Double(ram << 30) * share), total: ram << 30)
+    }
+
+    func testTheGaugesLinesAreSharesOfTheRAMInstalled() {
+        for ram: UInt64 in [8, 16, 24, 64] {
+            func level(_ pressure: MemoryPressure, _ share: Double) -> MemoryPressure {
+                var gauge = MemoryGauge()
+                _ = gauge.update(reading(pressure, share, of: ram), now: Date())
+                return gauge.level
+            }
+            XCTAssertEqual(level(.normal, 0.081), .normal, "\(ram) GB")
+            XCTAssertEqual(level(.normal, 0.079), .warning, "\(ram) GB")
+            XCTAssertEqual(level(.normal, 0.01), .warning, "headroom alone is never critical")
+            XCTAssertEqual(level(.warning, 0.5), .warning, "the kernel's word counts whatever is free")
+            XCTAssertEqual(level(.warning, 0.041), .warning, "\(ram) GB")
+            XCTAssertEqual(level(.warning, 0.039), .critical, "\(ram) GB")
+            XCTAssertEqual(level(.critical, 0.5), .critical)
+        }
+        var gauge = MemoryGauge()
+        XCTAssertFalse(gauge.update(MemoryReading(pressure: .normal, available: 0, total: 24 << 30), now: Date()), "a failed read says nothing")
+    }
+
+    func testTheGaugeRisesAtOnceAndFallsOnlyAfterACalmStretch() {
+        var gauge = MemoryGauge()
+        let start = moment
+        XCTAssertEqual(gauge.interval, MemoryGauge.idleInterval)
+        XCTAssertTrue(gauge.update(reading(.normal, 0.07), now: start))
+        XCTAssertEqual(gauge.interval, MemoryGauge.shortInterval)
+        // Over the line it rose at, under the one it falls at.
+        XCTAssertFalse(gauge.update(reading(.normal, 0.10), now: start + 60))
+        XCTAssertEqual(gauge.current, .warning)
+        XCTAssertFalse(gauge.update(reading(.normal, 0.13), now: start + 70))
+        XCTAssertEqual(gauge.current, .normal, "nothing more has to be freed")
+        XCTAssertEqual(gauge.level, .warning)
+        XCTAssertFalse(gauge.update(reading(.normal, 0.11), now: start + 80), "short again: the calm starts over")
+        XCTAssertFalse(gauge.update(reading(.normal, 0.13), now: start + 91))
+        XCTAssertFalse(gauge.update(reading(.normal, 0.13), now: start + 110))
+        XCTAssertTrue(gauge.update(reading(.normal, 0.13), now: start + 111))
+        XCTAssertEqual(gauge.level, .normal)
+
+        XCTAssertTrue(gauge.update(reading(.critical, 0.13), now: start + 200))
+        XCTAssertFalse(gauge.update(reading(.warning, 0.05), now: start + 230))
+        XCTAssertEqual(gauge.current, .critical, "critical has a higher line to fall at too")
+    }
+
+    func testTheLargestQuietAgentSleepsFirst() {
+        let sleeper = PressureSleeper(), now = moment
+        let small = UUID(), big = UUID(), busy = UUID(), tiny = UUID()
+        let agents: [PressureSleeper.Candidate] = [
+            .init(id: small, footprint: 1 << 30, quietFor: 3600), .init(id: big, footprint: 3 << 30, quietFor: 301),
+            .init(id: busy, footprint: 5 << 30, quietFor: 130), .init(id: tiny, footprint: 100 << 20, quietFor: 3600),
+        ]
+        XCTAssertEqual(sleeper.order(agents, level: .warning, now: now), [big, small])
+        XCTAssertEqual(sleeper.order(agents, level: .critical, now: now), [busy, big, small])
+        XCTAssertEqual(sleeper.order(agents, level: .normal, now: now), [])
+    }
+
+    func testTheNextAgentSleepsOnlyOnceTheLastOnesMemoryIsBack() {
+        var sleeper = PressureSleeper()
+        let id = UUID(), start = moment
+        sleeper.began(id, footprint: 4 << 30, now: start)
+        XCTAssertFalse(sleeper.isReady(now: start + 5))
+        XCTAssertNil(sleeper.check(footprint: 4 << 30, asleep: true, now: start + 5))
+        XCTAssertEqual(sleeper.check(footprint: 1 << 30, asleep: true, now: start + 8), PressureSleeper.Outcome(id: id, freed: 3 << 30))
+        XCTAssertFalse(sleeper.isReady(now: start + 17), "the Mac needs a moment to show it")
+        XCTAssertTrue(sleeper.isReady(now: start + 18))
+
+        // One that never lets go doesn't hold back the rest for good.
+        sleeper.began(id, footprint: 4 << 30, now: start + 20)
+        XCTAssertNil(sleeper.check(footprint: .max, asleep: true, now: start + 64))
+        XCTAssertEqual(sleeper.check(footprint: .max, asleep: true, now: start + 65)?.freed, 0)
+
+        // One that wouldn't sleep is left alone.
+        sleeper.began(id, footprint: 4 << 30, now: start + 80)
+        XCTAssertNotNil(sleeper.check(footprint: 4 << 30, asleep: false, now: start + 88))
+        let again = [PressureSleeper.Candidate(id: id, footprint: 4 << 30, quietFor: 3600)]
+        XCTAssertEqual(sleeper.order(again, level: .critical, now: start + 600), [])
+        XCTAssertEqual(sleeper.order(again, level: .critical, now: start + 688), [id])
+    }
+
+    func testAnAgentTakingALargeShareIsToldOnceAndAtMostHourly() {
+        var hogs = HogWatch()
+        let id = UUID(), start = moment, total: UInt64 = 24 << 30, big: UInt64 = 10 << 30
+        XCTAssertFalse(hogs.update(id, footprint: big, total: total, level: .normal, now: start), "there is room for it")
+        XCTAssertFalse(hogs.update(id, footprint: 9 << 30, total: total, level: .warning, now: start))
+        XCTAssertTrue(hogs.update(id, footprint: big, total: total, level: .warning, now: start))
+        XCTAssertFalse(hogs.update(id, footprint: 12 << 30, total: total, level: .critical, now: start + 7200), "still the same episode")
+        XCTAssertTrue(hogs.update(UUID(), footprint: big, total: total, level: .warning, now: start), "each agent by itself")
+        XCTAssertFalse(hogs.update(id, footprint: 1 << 30, total: total, level: .warning, now: start + 7300))
+        XCTAssertTrue(hogs.update(id, footprint: big, total: total, level: .warning, now: start + 7400))
+        XCTAssertFalse(hogs.update(id, footprint: 1 << 30, total: total, level: .warning, now: start + 7500))
+        XCTAssertFalse(hogs.update(id, footprint: big, total: total, level: .warning, now: start + 7600), "within the hour")
+        XCTAssertTrue(hogs.update(id, footprint: big, total: total, level: .warning, now: start + 11_000))
+    }
+
+    @MainActor func testLaunchesWaitWhileMemoryIsCriticalAndStartInOrder() {
+        let steward = Steward(), start = moment
+        var started: [String] = []
+        steward.noteMemory(reading(.critical, 0.02), now: start)
+        steward.enqueueLaunch(label: "one") { started.append("one") }
+        steward.enqueueLaunch(label: "two", byUser: true) { started.append("two") }
+        steward.enqueueLaunch { started.append("three") }
+        XCTAssertEqual(started, [])
+        XCTAssertEqual(steward.launches.map(\.name), ["@one", "@two", "A new agent"])
+        XCTAssertEqual(steward.launchBlocker(), "memory is critically short")
+        steward.noteMemory(reading(.normal, 0.5), now: start + 1)
+        XCTAssertEqual(started, [], "not before it has been calm")
+        steward.noteMemory(reading(.normal, 0.5), now: start + 21)
+        XCTAssertEqual(started, ["one", "two", "three"])
+        XCTAssertEqual(steward.queuedLaunches, 0)
+    }
+
+    @MainActor func testStartNowStartsOneWaitingLaunch() throws {
+        let steward = Steward()
+        var started: [String] = []
+        steward.noteMemory(reading(.critical, 0.02), now: Date())
+        for name in ["one", "two"] { steward.enqueueLaunch(label: name) { started.append(name) } }
+        steward.startNow(try XCTUnwrap(steward.launches.last).id)
+        XCTAssertEqual(started, ["two"])
+        XCTAssertEqual(steward.launches.map(\.label), ["one"])
+    }
+
+    @MainActor func testALaunchByHandAsksOnceAndStartsOnAYes() {
+        let steward = Steward(), store = SessionStore(previewSessions: [], previewLayout: .grid)
+        steward.store = store
+        var asked: [String] = [], started: [String] = []
+        var answer: ((Bool) -> Void)?
+        store.confirmHandler = { title, _, completion in asked.append(title); answer = completion }
+        steward.noteMemory(reading(.critical, 0.02), now: Date())
+        steward.enqueueLaunch(label: "agents-own") { started.append("agents-own") }
+        XCTAssertEqual(asked, [], "only the user is asked about what the user started")
+        for name in ["api", "web"] { steward.enqueueLaunch(label: name, byUser: true) { started.append(name) } }
+        XCTAssertEqual(asked, ["@api is waiting to start: memory is critically short."])
+        answer?(true)
+        XCTAssertEqual(started, ["api", "web"])
+        XCTAssertEqual(steward.launches.map(\.label), ["agents-own"])
+        steward.enqueueLaunch(label: "racer", byUser: true) { started.append("racer") }
+        XCTAssertEqual(started.last, "racer", "the yes covers what follows at once")
+        XCTAssertEqual(asked.count, 1)
+    }
+
+    func testAdmissionLeavesMemoryToSpare() {
+        XCTAssertNil(Admission.blocker(available: 2 << 30, pressure: .warning, estimate: 1 << 30, activeAgents: 0, maxActiveAgents: nil, spare: 1 << 30))
+        XCTAssertNotNil(Admission.blocker(available: 2 << 30, pressure: .warning, estimate: 1 << 30, reserved: 1, activeAgents: 0,
+                                          maxActiveAgents: nil, spare: 1 << 30))
+    }
+
+    @MainActor func testOnlyCriticalMemoryHoldsAnOverdueJob() {
+        let steward = Steward()
+        func overdue() -> String? {
+            var request = ControlRequest(cmd: .heavy)
+            request.text = "overdue"
+            let answer = Answer()
+            steward.handleHeavy(request, peer: getpid()) { answer.response = $0 }
+            return answer.text
+        }
+        XCTAssertEqual(overdue(), "go")
+        steward.noteMemory(reading(.warning, 0.2), now: Date())
+        XCTAssertEqual(overdue(), "go")
+        steward.noteMemory(reading(.critical, 0.2), now: Date())
+        XCTAssertEqual(overdue(), "hold")
+    }
+
     // MARK: Heavy slots
 
     func testHeavySlotsShrinkUnderPressureAndHeat() {
         XCTAssertEqual(StewardRules.heavySlots(performanceCores: 10, pressure: .normal, thermal: .nominal), 5)
-        XCTAssertEqual(StewardRules.heavySlots(performanceCores: 10, pressure: .warning, thermal: .nominal), 2)
+        XCTAssertEqual(StewardRules.heavySlots(performanceCores: 10, pressure: .warning, thermal: .nominal), 1)
         XCTAssertEqual(StewardRules.heavySlots(performanceCores: 10, pressure: .normal, thermal: .serious), 2)
         XCTAssertEqual(StewardRules.heavySlots(performanceCores: 10, pressure: .critical, thermal: .nominal), 1)
         XCTAssertEqual(StewardRules.heavySlots(performanceCores: 1, pressure: .normal, thermal: .nominal), 1)

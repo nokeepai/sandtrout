@@ -159,6 +159,8 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// The agent CLI quit to free its memory; its screen stays and its conversation resumes on
     /// the next message or keystroke. Status events are ignored meanwhile.
     @Published private(set) var isAsleep = false
+    /// Asleep only because agents start a few at a time after a restart: it wakes in its turn.
+    var startsByItself = false
     /// Relaunched from sleep and not yet at its prompt; keystrokes wait in `wakeDraft`.
     @Published private(set) var isWaking = false
     /// What the user typed while it slept or woke, put in the agent's prompt once it is ready.
@@ -487,6 +489,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     private func endSleep() {
         isAsleep = false
+        startsByItself = false
         asleepScreen = nil
         spec.asleep = nil
     }

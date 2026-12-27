@@ -144,7 +144,7 @@ struct NewSessionView: View {
             } else if let launchBlock {
                 LaunchBlockRow(block: launchBlock) { launchBlock.perform(signIn: onSignIn, account: account) }
             } else if let shortOfRoom, offersCloud {
-                // Only where it runs changes: Create still starts it.
+                // Only where it runs changes: Create still makes it here, once there is room or the user insists.
                 CloudRow(text: "This Mac has little room for another agent: \(shortOfRoom). A cloud box has its own memory, and costs money while it runs.",
                          button: "Run in the Cloud Instead") { draft.cloud = true }
             } else {

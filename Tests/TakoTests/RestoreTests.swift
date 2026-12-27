@@ -191,6 +191,63 @@ final class RestoreTests: XCTestCase {
         await eventually("it comes back once the old copy is gone") { store.sessions.map(\.label) == ["api", "web"] }
     }
 
+    func testWhatHasATileComesBackBeforeTheShelf() {
+        var hidden = spec("hidden", .claude, conversation: "c1")
+        hidden.minimized = true
+        let web = spec("web", .browser), api = spec("api", .claude, conversation: "c2"), sh = spec("sh")
+        var restoration = Restoration()
+        restoration.load([hidden, web, api, sh], unreadable: [])
+        XCTAssertEqual(restoration.sequence(first: sh.id), [sh.id, api.id, hidden.id, web.id])
+    }
+
+    func testHowEachAgentComesBack() {
+        func start(_ spec: LaunchSpec, first: Bool = false, midTurn: Bool = false, started: Int = 0, short: Bool = false, sleeps: Bool = true) -> RestoredStart {
+            .of(spec, isFirst: first, midTurn: midTurn, started: started, memoryIsShort: short, sleepsWhenIdle: sleeps)
+        }
+        let agent = spec("api", .claude, conversation: "c1")
+        XCTAssertEqual(start(agent, started: 2), .now)
+        XCTAssertEqual(start(agent, started: 3), .inTurn)
+        XCTAssertEqual(start(agent, short: true), .asleep)
+        XCTAssertEqual(start(agent, first: true, short: true), .now, "the one on screen always starts")
+        XCTAssertEqual(start(spec("sh"), started: 9, short: true), .now, "a shell takes next to nothing")
+        var hidden = agent
+        hidden.minimized = true
+        XCTAssertEqual(start(hidden), .asleep)
+        XCTAssertEqual(start(hidden, midTurn: true), .now)
+        XCTAssertEqual(start(hidden, sleeps: false), .now)
+        var cloud = agent
+        cloud.cloud = true
+        XCTAssertEqual(start(cloud, started: 9, short: true), .now, "its memory is its box's")
+    }
+
+    func testAgentsStartAFewAtATime() async throws {
+        TerminalSessionFactory.surfaceOverride = { _ in FakeSurface() }
+        defer { TerminalSessionFactory.surfaceOverride = nil }
+        try save((1...5).map { spec("a\($0)", .claude, conversation: "c\($0)") })
+        let store = loadedStore()
+        store.memoryIsShort = { false }
+        await store.restoreSessions()
+        XCTAssertEqual(store.sessions.map(\.label), ["a1", "a2", "a3", "a4", "a5"], "all have their tile at once")
+        XCTAssertEqual(store.sessions.filter(\.isAsleep).map(\.label), ["a4", "a5"])
+        XCTAssertTrue(store.knownSpecs.allSatisfy { $0.asleep != true }, "a quit now doesn't leave them asleep")
+        store.sessions[0].apply(.processStarted, source: "test", force: .idle)
+        await eventually("the next one starts") { !store.sessions[3].isAsleep }
+        XCTAssertTrue(store.sessions[4].isAsleep)
+        store.sessions[1].apply(.processStarted, source: "test", force: .idle)
+        await eventually("and the last") { !store.sessions[4].isAsleep }
+    }
+
+    func testAgentsThatDontFitStayAsleep() async throws {
+        TerminalSessionFactory.surfaceOverride = { _ in FakeSurface() }
+        defer { TerminalSessionFactory.surfaceOverride = nil }
+        try save((1...3).map { spec("a\($0)", .claude, conversation: "c\($0)") })
+        let store = loadedStore()
+        store.memoryIsShort = { true }
+        await store.restoreSessions()
+        XCTAssertEqual(store.sessions.map(\.isAsleep), [false, true, true])
+        XCTAssertEqual(store.knownSpecs.map { $0.asleep == true }, [false, true, true])
+    }
+
     // MARK: - Messages on their way when Tako stopped
 
     private var messagesFile: URL { folder.appendingPathComponent("messages.json") }

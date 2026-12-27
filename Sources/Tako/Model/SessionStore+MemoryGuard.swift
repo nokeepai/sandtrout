@@ -1,0 +1,75 @@
+import Foundation
+
+/// The store's side of the steward's memory guard (Steward+Memory): which agents may be put to
+/// sleep unasked, which launches wait for room, and what is said about it.
+extension SessionStore {
+    // MARK: - Sleep
+
+    /// `canSleep`, and nothing at all that anyone could be in the middle of or waiting for: this
+    /// sleep isn't the user's choice of a quiet time, so any doubt keeps the agent awake.
+    func canSleepForMemory(_ session: TerminalSession) -> Bool {
+        guard selectedID != session.id, !userIsLooking(at: session), canSleep(session) else { return false }
+        // A tree that listens on a port has a server in it, also one no shell stands above. One is
+        // Codex's own app-server, where Tako follows that.
+        guard ownJob(session) == nil, session.ports.count <= (codexServers[session.id] == nil ? 0 : 1) else { return false }
+        guard !session.submitInFlight, channelInbox[session.id]?.isEmpty ?? true,
+              !channelUnconfirmed.values.contains(where: { $0.session == session.id }) else { return false }
+        guard !session.hasHookApproval, session.pendingRequest == nil, session.pendingQuestion == nil, session.pendingPlan == nil else { return false }
+        return !isAwaited(session)
+    }
+
+    /// Another agent waits on this one: in wait_for, for a delegated result, or Sumi with a watch.
+    private func isAwaited(_ session: TerminalSession) -> Bool {
+        if agentTools.waits.values.contains(where: { $0.target == session.id }) || sumiWatches[session.id] != nil { return true }
+        guard let parent = session.spec.delegatedBy else { return false }
+        return session.delegatedReport.isDue || (parent.reported != true && sessions.contains { $0.id == parent.session })
+    }
+
+    // MARK: - Launches
+
+    /// Why starting `spec` would wait now, or nil.
+    func launchHold(_ spec: LaunchSpec) async -> String? {
+        guard Steward.shared.isMemoryShort, await takesRoomHere(spec) else { return nil }
+        return Steward.shared.launchBlocker(capped: false)
+    }
+
+    /// Returns once there is room for `spec`, or the user said to start it anyway.
+    func waitForRoom(_ spec: LaunchSpec) async {
+        guard Steward.shared.isMemoryShort, await takesRoomHere(spec) else { return }
+        await Steward.shared.waitForRoom(label: spec.label)
+    }
+
+    /// Sumi and the Chrome helper answer to something already going on, and a cloud agent takes
+    /// its box's memory, so none of them waits.
+    private func takesRoomHere(_ spec: LaunchSpec) async -> Bool {
+        guard spec.kind.isAgent, spec.sumi != true, spec.chromeHelperFor == nil, !spec.isCloud else { return false }
+        guard spec.cloud == nil, CloudSettings.anyCloud else { return true }
+        let folder = spec.cwd
+        let isCloud = await Task.detached { CloudSettings.isCloud(folder: folder) }.value
+        return !isCloud
+    }
+
+    static let queuedLaunchHint = "It starts by itself when there's room. To start it now, click the machine button at the bottom of Tako's sidebar, then Start Now"
+
+    /// Asks whether to start `name` without waiting. Returns what takes the question down again.
+    func askToStartAnyway(_ name: String, why: String, answered: @escaping (Bool) -> Void) -> (() -> Void)? {
+        agentTools.dismissQuestion = nil
+        agentTools.buttonsBeingAsked = (allow: "Start Now", deny: "Keep Waiting")
+        confirm("\(name) is waiting to start: \(why).",
+                "It starts by itself when there's room. Starting it now can slow this Mac down. You can also start it later from the machine button at the bottom of the sidebar.",
+                completion: answered)
+        agentTools.buttonsBeingAsked = nil
+        defer { agentTools.dismissQuestion = nil }
+        return agentTools.dismissQuestion
+    }
+
+    // MARK: - One agent taking too much
+
+    /// Tells the agent, which can do something about it, and the user. Nothing is stopped.
+    func tellOfMemoryUse(_ session: TerminalSession, footprint: UInt64, total: UInt64) {
+        let used = Steward.size(footprint), all = Steward.size(total)
+        _ = session.deliver(takoNotePrefix + "your processes use \(used) of this Mac's \(all) of memory, and it is running short. "
+            + "Reduce parallelism (fewer test workers, build jobs and subagents at once) and stop what you no longer need, then carry on.", from: nil)
+        _ = notifyUser("Its processes use \(used) of this Mac's \(all) of memory, which is running short. Tako asked it to run less at once.", from: session)
+    }
+}

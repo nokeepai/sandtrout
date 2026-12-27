@@ -412,7 +412,11 @@ struct ControlHandler {
         let (store, select) = (self.store, isUser)
         withModel(request, for: spec, reply: reply) { spec, _ in
             Task { @MainActor in
-                respond(await store.launch(spec, select: select, worktree: request.worktree ?? false, task: request.text))
+                // Held for room, it starts later; a script or an agent mustn't hang on it meanwhile.
+                let hold = await store.launchHold(spec)
+                if let hold { reply(.success(text: "queued: \(hold). \(SessionStore.queuedLaunchHint)")) }
+                let session = await store.launch(spec, select: select, worktree: request.worktree ?? false, task: request.text)
+                if hold == nil { respond(session) }
             }
         }
     }
@@ -480,7 +484,7 @@ struct ControlHandler {
         let store = self.store
         let answer = LaunchAnswer()
         if spec.isSubagent { store.queuedHelpers.append(spec) }
-        admit(permit) { Task { @MainActor in
+        admit(permit, label: spec.label) { Task { @MainActor in
             defer { if spec.isSubagent { store.queuedHelpers.removeAll { $0.id == spec.id } } }
             // Held back for a while, it may start after the agent that wanted it is gone.
             guard store.sessions.contains(where: { $0 === parent }) else {
@@ -497,7 +501,7 @@ struct ControlHandler {
                 if answer.sent { parent.postLater(takoNotePrefix + reason, from: nil) } else { reply(.failure(reason)) }
                 return
             }
-            let child = await store.launch(spec, select: false, worktree: worktree, task: briefed)
+            let child = await store.launch(spec, select: false, worktree: worktree, task: briefed, admitted: true)
             SwarmBook.shared.joined(child.id, permit.swarm)
             child.record(.note, "Started by @\(parent.label)")
             parent.record(.note, "Delegated to @\(child.label)")
@@ -522,8 +526,8 @@ struct ControlHandler {
 
     /// Through the steward, which holds a launch back while this Mac is short of memory. Helpers
     /// the user let start in the cloud take next to none here, and their number was agreed to.
-    private func admit(_ permit: StartPermit, _ launch: @escaping () -> Void) {
-        if permit.swarm != nil { launch() } else { Steward.shared.enqueueLaunch(launch) }
+    private func admit(_ permit: StartPermit, label: String, _ launch: @escaping () -> Void) {
+        if permit.swarm != nil { launch() } else { Steward.shared.enqueueLaunch(label: label, launch) }
     }
 
     /// For a local start that has to wait: that the cloud wouldn't, where it is set up. Nothing
@@ -666,14 +670,14 @@ struct ControlHandler {
         // for a batch. When anything is held back Sumi hears so right away.
         let batch = LaunchBatch()
         for index in 1...count {
-            admit(permit) { Task { @MainActor in
-                var spec = LaunchSpec(label: base.isEmpty || count == 1 ? base : "\(base)-\(index)",
-                                      kind: kind, cwd: folder)
+            let label = base.isEmpty || count == 1 ? base : "\(base)-\(index)"
+            admit(permit, label: label) { Task { @MainActor in
+                var spec = LaunchSpec(label: label, kind: kind, cwd: folder)
                 permit.apply(to: &spec)
                 if spec.labelSource == .user { spec.labelSource = .agent }
                 spec.options = options
                 let briefed = await store.withTeamBoard(task, folder: folder)
-                let child = await store.launch(spec, select: false, isolateIfPossible: isolate, task: briefed)
+                let child = await store.launch(spec, select: false, isolateIfPossible: isolate, task: briefed, admitted: true)
                 SwarmBook.shared.joined(child.id, permit.swarm)
                 if autoTrust { store.startupGate.trustOnStart(child.id) }
                 child.record(.note, "Started by Sumi")
@@ -813,10 +817,18 @@ struct ControlHandler {
         spec.agentSessionId = id
         spec.options = AppSettings.defaultMode.map { AgentOptions(mode: $0) }
         guard store.resuming.insert(id).inserted else { return .failure("that conversation is already being resumed") }
-        defer { store.resuming.remove(id) }
-        let session = await store.launch(spec, resume: true, select: false)
-        session.record(.note, "Resumed by Sumi")
-        store.showOpenedBySumi([session])
+        let resume = { @MainActor [spec] () async -> TerminalSession in
+            defer { store.resuming.remove(id) }
+            let session = await store.launch(spec, resume: true, select: false)
+            session.record(.note, "Resumed by Sumi")
+            store.showOpenedBySumi([session])
+            return session
+        }
+        if let hold = await store.launchHold(spec) {
+            Task { @MainActor in _ = await resume() }
+            return .success(text: "queued: \(hold). \(SessionStore.queuedLaunchHint)")
+        }
+        let session = await resume()
         var response = ControlResponse.success(text: "resumed @\(session.label) in \(abbreviateHome(folder))")
         response.session = session.info()
         return response
