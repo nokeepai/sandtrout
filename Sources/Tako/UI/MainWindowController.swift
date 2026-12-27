@@ -17,6 +17,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private var sidebarItem: NSSplitViewItem?
     private var inspectorItem: NSSplitViewItem?
+    private let inspectorPane = InspectorPane(isShown: false)
     /// The inspector's backing until `buildInspector` fills it.
     private var emptyInspector: NSViewController?
     /// The sidebar's and inspector's backings, which carry the theme's pane fill.
@@ -185,6 +186,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             .filter { $0 }
             .sink { [weak store] _ in MainActor.assumeIsolated { store?.inspectedHelper = nil } }
             .store(in: &subscriptions)
+        inspector.publisher(for: \.isCollapsed)
+            .removeDuplicates()
+            .sink { [inspectorPane] isCollapsed in MainActor.assumeIsolated { inspectorPane.isShown = !isCollapsed } }
+            .store(in: &subscriptions)
         split.splitView.autosaveName = "KuronamiWorkspace.v3"
         // The inspector opens on demand (review chip, ⌥⌘R); don't restore it open and empty.
         DispatchQueue.main.async { inspector.isCollapsed = true }
@@ -228,7 +233,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func buildInspector() {
         guard let wrapper = emptyInspector else { return }
         emptyInspector = nil
-        let host = NSHostingController(rootView: InspectorView(store: store, actions: actions))
+        let host = NSHostingController(rootView: InspectorView(store: store, actions: actions, pane: inspectorPane))
         host.sizingOptions = []
         fill(wrapper, with: host)
     }

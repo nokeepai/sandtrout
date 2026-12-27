@@ -5,18 +5,26 @@ enum InspectorTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// Whether the inspector is open. Collapsed, its views stay as they were and only stop reading.
+@MainActor
+final class InspectorPane: ObservableObject {
+    @Published var isShown: Bool
+    init(isShown: Bool) { self.isShown = isShown }
+}
+
 /// Right-hand inspector for the selected session: review its changes, follow and steer its
 /// turns, and see what it's running on.
 struct InspectorView: View {
     @ObservedObject var store: SessionStore
     let actions: SessionActions
+    var pane = InspectorPane(isShown: true)
 
     var body: some View {
         Group {
             if let child = store.inspectedHelper {
                 SubagentInspector(session: child, store: store, actions: actions).id(child.id)
             } else if let session = store.selected {
-                InspectorContent(session: session, store: store, actions: actions)
+                InspectorContent(session: session, store: store, actions: actions, pane: pane)
                     .id(session.id)
             } else {
                 EmptyMessage(symbol: "sidebar.right", title: "Nothing selected",
@@ -34,6 +42,7 @@ private struct InspectorContent: View {
     @ObservedObject var session: TerminalSession
     @ObservedObject var store: SessionStore
     let actions: SessionActions
+    let pane: InspectorPane
 
     private var tabs: [InspectorTab] {
         guard session.kind != .browser else { return [.info] }
@@ -63,7 +72,7 @@ private struct InspectorContent: View {
             }
             switch tab {
             case .plan: PlanView(session: session, store: store)
-            case .changes: ChangesView(session: session, store: store)
+            case .changes: ChangesView(session: session, store: store, pane: pane)
             case .activity: ActivityView(session: session, store: store, sent: store.sentMessages)
             case .info: InfoView(session: session, store: store, actions: actions)
             }
@@ -156,15 +165,75 @@ private enum ChangeScope: Hashable {
     }
 }
 
+/// One reading of an agent's changes. They run one at a time, whichever agent they are for: each
+/// can hold many megabytes of patches. One nobody waits for any more is skipped, or ends at its
+/// next step.
+final class ChangesLoad: @unchecked Sendable {
+    private static let queue = DispatchQueue(label: "dev.tako.changes", qos: .userInitiated, autoreleaseFrequency: .workItem)
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+    func cancel() { lock.withLock { cancelled = true } }
+
+    /// Nil when it was cancelled, also by the end of the task that waits for it.
+    func run<T: Sendable>(_ work: @escaping @Sendable (ChangesLoad) -> T) async -> T? {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (waiting: CheckedContinuation<T?, Never>) in
+                Self.queue.async {
+                    guard !self.isCancelled else { return waiting.resume(returning: nil) }
+                    let result = work(self)
+                    waiting.resume(returning: self.isCancelled ? nil : result)
+                }
+            }
+        } onCancel: { cancel() }
+    }
+}
+
+/// The one file whose patch is on show, as lines.
+struct ShownPatch: Sendable {
+    let path: String
+    let lines: [PatchLine]
+
+    /// Off the main thread.
+    static func read(_ file: Review.FileDiff, at directory: String, ignoreWhitespace: Bool) -> ShownPatch {
+        switch Review.shownPatch(of: file, at: directory, ignoreWhitespace: ignoreWhitespace) {
+        case .success(let patch): return ShownPatch(path: file.path, lines: PatchLine.parse(patch))
+        case .failure(let error):
+            return ShownPatch(path: file.path, lines: [PatchLine(id: 0, kind: .header, text: error.description, newNumber: nil)])
+        }
+    }
+}
+
+/// What one load found, with the patch of the file on show ready.
+private struct LoadedChanges: Sendable {
+    var files: [Review.FileDiff] = []
+    var shown: ShownPatch?
+    var problem: String?
+
+    static func read(at path: String, base: String?, scope: Review.Scope, ignoreWhitespace: Bool, selected: String?,
+                     isCancelled: () -> Bool) -> LoadedChanges {
+        switch Review.changes(at: path, base: base, scope: scope, ignoreWhitespace: ignoreWhitespace, limit: Review.loadLimit, isCancelled: isCancelled) {
+        case .failure(let error): return LoadedChanges(problem: error.description)
+        case .success(let files):
+            guard !isCancelled(), let file = files.first(where: { $0.path == selected }) ?? files.first else { return LoadedChanges(files: files) }
+            return LoadedChanges(files: files, shown: ShownPatch.read(file, at: path, ignoreWhitespace: ignoreWhitespace))
+        }
+    }
+}
+
 private struct ChangesView: View {
     @ObservedObject var session: TerminalSession
     let store: SessionStore
+    @ObservedObject var pane: InspectorPane
     @AppStorage("diffSideBySide") private var sideBySide = false
     @AppStorage("diffIgnoreWhitespace") private var ignoreWhitespace = false
     @State private var scope: ChangeScope = .all
     @State private var files: [Review.FileDiff] = []
-    /// Parsed once per load, off the main thread: the body re-runs on every session change.
-    @State private var parsed: [String: [PatchLine]] = [:]
+    /// Parsed off the main thread, and only this file: the body re-runs on every session change.
+    @State private var shown: ShownPatch?
+    /// Counts the loads that finished, whose files replaced the ones before.
+    @State private var loads = 0
     @State private var selected: String?
     @State private var loading = false
     /// Why the changes couldn't be read, so that doesn't look like having none.
@@ -180,7 +249,7 @@ private struct ChangesView: View {
     /// The last action that failed, and how to try it again.
     @State private var failure: (message: String, retry: () -> Void)?
     @State private var working = false
-    @State private var loadRequest = UUID()
+    @State private var currentLoad: ChangesLoad?
     @State private var committing = false
     @State private var confirmRevert: Checkpoints.Turn?
 
@@ -191,6 +260,8 @@ private struct ChangesView: View {
     private var totals: DiffStat {
         DiffStat(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed }, files: files.count)
     }
+
+    private var shownFile: Review.FileDiff? { files.first { $0.path == selected } ?? files.first }
 
     private var selectedTurn: Checkpoints.Turn? {
         if case .turn(let index) = scope { return session.turns.first { $0.index == index } }
@@ -213,7 +284,8 @@ private struct ChangesView: View {
             Hairline()
             footer
         }
-        .task(id: LoadKey(stat: session.diffStat, scope: scope, whitespace: ignoreWhitespace, turns: session.turns)) { await load() }
+        .task(id: loadKey) { await load() }
+        .task(id: PatchKey(path: shownFile?.path, loads: loads)) { await showPatch() }
         .onAppear {
             session.readyForReview = false
             session.hasUnreviewedWork = false
@@ -253,6 +325,17 @@ private struct ChangesView: View {
         let whitespace: Bool
         /// Whole turns, not a count: a turn ending sets its end snapshot without adding one.
         let turns: [Checkpoints.Turn]
+    }
+
+    /// Nil while collapsed, where nothing is read.
+    private var loadKey: LoadKey? {
+        guard pane.isShown else { return nil }
+        return LoadKey(stat: session.diffStat, scope: scope, whitespace: ignoreWhitespace, turns: session.turns)
+    }
+
+    private struct PatchKey: Equatable {
+        let path: String?
+        let loads: Int
     }
 
     // MARK: Toolbar
@@ -355,12 +438,13 @@ private struct ChangesView: View {
     // MARK: Patch
 
     private var patchView: some View {
-        let file = files.first { $0.path == selected } ?? files.first
+        let file = shownFile
+        let lines = shown.flatMap { $0.path == file?.path ? $0.lines : nil } ?? []
         let fileComments = comments.filter { $0.path == file?.path }
         return VStack(spacing: 0) {
             if let file { DiffFileHeader(path: file.path, added: file.added, removed: file.removed) }
             DiffText(identity: (file?.path ?? "") + "\u{0}" + String(describing: scope),
-                     lines: file.flatMap { parsed[$0.path] } ?? [], sideBySide: sideBySide,
+                     lines: lines, sideBySide: sideBySide,
                      commented: Set(fileComments.map(\.line))) { line in startComment(line) }
             if !fileComments.isEmpty || draftLine != nil {
                 Hairline()
@@ -368,7 +452,7 @@ private struct ChangesView: View {
                     ForEach(fileComments) { comment in
                         CommentBubble(line: comment.line, text: comment.text) { comments.removeAll { $0.id == comment.id } }
                     }
-                    if let file, let number = draftLine, let line = parsed[file.path]?.first(where: { $0.newNumber == number && $0.kind != .removed }) {
+                    if let file, let number = draftLine, let line = lines.first(where: { $0.newNumber == number && $0.kind != .removed }) {
                         draft(for: line, file: file)
                     }
                 }
@@ -460,7 +544,9 @@ private struct ChangesView: View {
         }
         .font(Typeface.callout)
         .padding(Space.m)
-        .task(id: session.turns.count) { await refreshUndoPoint() }
+        .task(id: pane.isShown ? session.turns.count : nil) {
+            if pane.isShown { await refreshUndoPoint() }
+        }
     }
 
     @State private var undoPoint: String?
@@ -473,36 +559,50 @@ private struct ChangesView: View {
     // MARK: Actions
 
     private func load() async {
-        let request = UUID()
-        loadRequest = request
-        loading = true
-        let path = self.path, base = session.spec.baseBranch, whitespace = ignoreWhitespace
+        // Only the latest load counts; the one before may stop.
+        currentLoad?.cancel()
+        currentLoad = nil
+        loading = false
+        // Opening the inspector loads again.
+        guard pane.isShown else { return }
         let reviewScope: Review.Scope
         switch scope {
         case .all: reviewScope = .branch
         case .uncommitted: reviewScope = .uncommitted
         case .turn(let index):
             guard let turn = session.turns.first(where: { $0.index == index }) else {
-                loading = false
                 scope = .all
                 return
             }
             reviewScope = .turn(from: turn.start, to: turn.end)
         }
-        let (loaded, lines, problem) = await Task.detached { () -> ([Review.FileDiff], [String: [PatchLine]], String?) in
-            switch Review.changes(at: path, base: base, scope: reviewScope, ignoreWhitespace: whitespace) {
-            case .success(let diffs):
-                return (diffs, Dictionary(diffs.map { ($0.path, PatchLine.parse($0.patch)) }, uniquingKeysWith: { first, _ in first }), nil)
-            case .failure(let error): return ([], [:], error.description)
-            }
-        }.value
-        // A refresh triggered while Git was reading may finish first. Keep the latest load.
-        guard loadRequest == request else { return }
-        loadProblem = problem
-        files = loaded
-        parsed = lines
-        if selected == nil || !loaded.contains(where: { $0.path == selected }) { selected = loaded.first?.path }
+        let request = ChangesLoad()
+        currentLoad = request
+        loading = true
+        let path = self.path, base = session.spec.baseBranch, whitespace = ignoreWhitespace, wanted = selected
+        let loaded = await request.run { request in
+            LoadedChanges.read(at: path, base: base, scope: reviewScope, ignoreWhitespace: whitespace, selected: wanted) { request.isCancelled }
+        }
+        guard currentLoad === request else { return }
+        currentLoad = nil
         loading = false
+        guard let loaded else { return }
+        loadProblem = loaded.problem
+        files = loaded.files
+        if selected == nil || !files.contains(where: { $0.path == selected }) { selected = files.first?.path }
+        // Another file picked meanwhile is read by `showPatch`.
+        shown = loaded.shown?.path == selected ? loaded.shown : nil
+        loads += 1
+    }
+
+    /// Reads the patch of a file just picked. After a load it is there already.
+    private func showPatch() async {
+        guard let file = shownFile, shown?.path != file.path else { return }
+        let path = self.path, whitespace = ignoreWhitespace
+        let patch = await Task.detached(priority: .userInitiated) { ShownPatch.read(file, at: path, ignoreWhitespace: whitespace) }.value
+        // Another file or a newer load took over.
+        guard !Task.isCancelled else { return }
+        shown = patch
     }
 
     private func addComment(file: Review.FileDiff, line: PatchLine) {
