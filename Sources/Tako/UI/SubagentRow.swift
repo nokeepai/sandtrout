@@ -118,8 +118,8 @@ private struct HelperElapsed: View {
         if let end {
             Text(elapsed(since: start, now: max(start, end))).monospacedDigit()
         } else {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text(elapsed(since: start, now: context.date)).monospacedDigit()
+            TimelineView(ElapsedSchedule(since: start)) { context in
+                Text(elapsed(since: start, now: max(context.date, Date()))).monospacedDigit()
             }
         }
     }

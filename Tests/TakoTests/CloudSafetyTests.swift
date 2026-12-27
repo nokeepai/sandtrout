@@ -107,6 +107,29 @@ final class CloudSafetyTests: XCTestCase {
         return ((result["content"] as? [[String: Any]])?.first?["text"] as? String ?? "", result["isError"] as? Bool ?? false)
     }
 
+    func testASessionThatEndsWhileItsRequestArrivesIsRefused() throws {
+        let id = UUID()
+        CloudRegistry.add(id, project: "atlas")
+        defer { CloudRegistry.remove(id) }
+        func read(removing: Bool) throws -> HookServer.ReadOutcome {
+            var ends: [Int32] = [0, 0]
+            XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends), 0)
+            let writer = ends[1]
+            defer { Darwin.close(ends[0]); Darwin.close(writer) }
+            let head = "POST /hook/claude HTTP/1.1\r\nX-HT-Session: \(id.uuidString)\r\nAuthorization: Bearer \(HookServer.remoteToken(for: id.uuidString))\r\nContent-Length: 2\r\n\r\n"
+            XCTAssertTrue(HTTPConnection.write(writer, Data(head.utf8)))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+                if removing { CloudRegistry.remove(id) }
+                HTTPConnection.write(writer, Data("{}".utf8))
+            }
+            return HookServer.readRequest(ends[0], deadline: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 5_000_000_000)
+        }
+        guard case .request(let request, let caller) = try read(removing: false) else { return XCTFail("still live") }
+        XCTAssertEqual(request.body, Data("{}".utf8))
+        XCTAssertEqual(caller, HookServer.Caller(session: id.uuidString, isRemote: true))
+        XCTAssertEqual(try read(removing: true), .unauthorized)
+    }
+
     // MARK: - 1. Nothing is typed into a pane that isn't attached
 
     func testMessagesWaitUntilThePaneIsAttachedToItsBox() throws {

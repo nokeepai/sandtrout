@@ -880,6 +880,28 @@ func elapsed(since date: Date, now: Date = Date()) -> String {
     return "\(seconds / 86_400)d"
 }
 
+/// When a label showing `elapsed(since:)` is drawn again: every `step` seconds in the first minute,
+/// then as each minute ends. Hours and days change less often, but a tick set hours ahead could
+/// come late after the Mac slept. Without `since` the label doesn't show the time, and never ticks.
+struct ElapsedSchedule: TimelineSchedule {
+    let since: Date?
+    var step: TimeInterval = 1
+
+    /// Past the change, so rounding can't leave the old text up until the tick after.
+    private static let margin: TimeInterval = 0.02
+
+    func entries(from start: Date, mode: TimelineScheduleMode) -> UnfoldFirstSequence<Date> {
+        sequence(first: start) { next(after: $0) }
+    }
+
+    private func next(after date: Date) -> Date? {
+        guard let since else { return nil }
+        let age = max(0, date.timeIntervalSince(since))
+        let unit = age < 60 ? step : 60
+        return since.addingTimeInterval(((age / unit).rounded(.down) + 1) * unit + Self.margin)
+    }
+}
+
 extension Notification.Name {
     static let windowThemeChanged = Notification.Name("KuronamiWindowThemeChanged")
 }

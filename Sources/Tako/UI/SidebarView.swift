@@ -464,11 +464,11 @@ struct StateLabel: View {
 
     var body: some View {
         // Only the clock ticks; the rest of the row re-renders when the session changes.
-        TimelineView(.periodic(from: .now, by: 15)) { context in
+        TimelineView(ElapsedSchedule(since: showsTime ? session.stateChangedAt : nil, step: 15)) { context in
             // The glyph says the state by shape, the words by name; color is the third cue, not the only one.
             HStack(spacing: Space.xs) {
                 StateGlyph(state: session.state, done: isDone, asleep: session.isAsleep)
-                Text(text(now: context.date))
+                Text(text(now: max(context.date, Date())))
                     .font(Typeface.caption.weight(session.state.needsAttention ? .semibold : .regular).monospacedDigit())
                     .foregroundStyle(color)
                     .lineLimit(1)
@@ -478,6 +478,9 @@ struct StateLabel: View {
     }
 
     private var isDone: Bool { session.state == .idle && session.statusWord == "Done" }
+
+    /// The states whose words, in `text(now:)`, say how long.
+    private var showsTime: Bool { session.state == .working || session.state == .idle }
 
     private func text(now: Date) -> String {
         let since = elapsed(since: session.stateChangedAt, now: now)
