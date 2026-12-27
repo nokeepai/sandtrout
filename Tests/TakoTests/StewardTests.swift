@@ -69,7 +69,7 @@ final class StewardTests: XCTestCase {
 
     func testHeavySlotsShrinkUnderPressureAndHeat() {
         XCTAssertEqual(StewardRules.heavySlots(performanceCores: 10, pressure: .normal, thermal: .nominal), 5)
-        XCTAssertEqual(StewardRules.heavySlots(performanceCores: 10, pressure: .warning, thermal: .nominal), 2)
+        XCTAssertEqual(StewardRules.heavySlots(performanceCores: 10, pressure: .warning, thermal: .nominal), 1)
         XCTAssertEqual(StewardRules.heavySlots(performanceCores: 10, pressure: .normal, thermal: .serious), 2)
         XCTAssertEqual(StewardRules.heavySlots(performanceCores: 10, pressure: .critical, thermal: .nominal), 1)
         XCTAssertEqual(StewardRules.heavySlots(performanceCores: 1, pressure: .normal, thermal: .nominal), 1)
