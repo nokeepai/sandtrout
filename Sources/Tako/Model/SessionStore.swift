@@ -794,7 +794,8 @@ final class SessionStore: ObservableObject {
     /// The user is looking at this session: on the canvas while the app is active, or in a
     /// detached window that is the key window.
     func userIsLooking(at session: TerminalSession) -> Bool {
-        (NSApp.isActive && visibleIDs.contains(session.id))
+        // The cheap question first. `shared`, since `NSApp` is nil in the harness, which has no app.
+        (NSApplication.shared.isActive && visibleIDs.contains(session.id))
             || (session.isDetached && session.surface.window?.isKeyWindow == true)
     }
 
