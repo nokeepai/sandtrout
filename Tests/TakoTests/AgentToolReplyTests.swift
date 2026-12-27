@@ -155,15 +155,17 @@ final class AgentToolReplyTests: XCTestCase {
     func testATranscriptIsReadOffTheMainThreadAndAnsweredOnceThoughTheTerminalCloses() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("tako-read-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
-        let id = UUID().uuidString.lowercased(), folder = home.appendingPathComponent("projects/-workspace-atlas")
+        let saved = ProcessInfo.processInfo.environment["HT_HOME"]
+        setenv("HT_HOME", home.path, 1)
+        defer { if let saved { setenv("HT_HOME", saved, 1) } else { unsetenv("HT_HOME") } }
+        // An account of its own: the default one's folder is the real ~/.claude.
+        let account = AccountStore.shared.given("read-test", kind: .claude)
+        let id = UUID().uuidString.lowercased(), folder = account.homeDirectory.appendingPathComponent("projects/-workspace-atlas")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try #"{"type":"user","message":{"role":"user","content":"add orders"}}"#
             .write(to: folder.appendingPathComponent(id + ".jsonl"), atomically: true, encoding: .utf8)
-        let saved = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
-        setenv("CLAUDE_CONFIG_DIR", home.path, 1)
-        defer { if let saved { setenv("CLAUDE_CONFIG_DIR", saved, 1) } else { unsetenv("CLAUDE_CONFIG_DIR") } }
-
         let fixture = AgentToolFixture()
+        fixture.api.spec.account = account.id
         fixture.api.recordAgentSessionId(id)
         var request = ControlRequest(cmd: .read)
         request.target = "api"

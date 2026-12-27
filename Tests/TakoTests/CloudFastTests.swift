@@ -1597,16 +1597,18 @@ final class CloudFastTests: XCTestCase {
     /// A box back from a long stop has its clone and nothing in memory: it fetches while this Mac still
     /// looks, and the light script, which can't succeed there, isn't tried first.
     func testABoxWithoutItsMemoryGetsItsOwnPartBesideThisMacs() async throws {
-        let trail = Trail(), fetched = Door()
+        let trail = Trail(), fetched = Door(), stopped = Trail()
         provider.onRun = { script, _, _ in
             trail.add(Self.isBoxOnly(script) ? "box" : Self.isFull(script) ? "full" : "light")
-            if Self.isBoxOnly(script) { await fetched.open() }
+            // Only the fetch after the stop: the first start runs this script too.
+            if Self.isBoxOnly(script), !stopped.all.isEmpty { await fetched.open() }
             return Self.result("box-ready\ncreated\n")
         }
         let boxes = manager()
         let start = BoxStart(boxes: boxes, provider: provider, gate: SetupGate(), pause: { _ in })
         let id = try await start.run(request(1)).endpoint.boxID
         try await boxes.stop(project("web"))
+        stopped.add("stopped")
         clock.advance(minutes: 60)
         let before = trail.all.count, asked = provider.count("run ")
         var one = request(2)

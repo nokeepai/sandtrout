@@ -66,7 +66,7 @@ let agentToolDefinitions: [[String: Any]] = [
     ],
     [
         "name": "close_terminal",
-        "description": "Close your helper, keeping files. stop_only interrupts its turn.",
+        "description": "Close your helper, files stay; stop_only interrupts",
         "inputSchema": ["type": "object", "properties": ["terminal": ["type": "string"], "stop_only": ["type": "boolean"]], "required": ["terminal"]],
     ],
     [
