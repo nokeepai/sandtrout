@@ -38,7 +38,7 @@ struct LimitActions: View {
         if let stop = session.limitStop {
             if case .model = stop.scope {
                 Button("Switch Model") {
-                    store.select(session)
+                    store.openTerminal(session)
                     if !session.openModelPicker() { NSSound.beep() }
                 }
                 .buttonStyle(.secondaryAction)

@@ -287,7 +287,7 @@ extension SessionStore {
                 markFinished(session)
                 delegatedTurnSettled(session)
                 agentToolsStateChanged(session)
-                onStatusChange?()
+                if !session.spec.isSubagent { onStatusChange?() }
             }
             return
         case "Notification":

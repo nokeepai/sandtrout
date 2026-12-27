@@ -7,6 +7,9 @@ final class SessionStore: ObservableObject {
     @Published private(set) var sessions: [TerminalSession] = []
     @Published private(set) var launchingCount = 0
     @Published var selectedID: UUID?
+    @Published var inspectedHelper: TerminalSession?
+    @Published var queuedHelpers: [LaunchSpec] = []
+    var onShowHelper: (() -> Void)?
     @Published private(set) var layout: LayoutMode = LayoutMode(rawValue: UserDefaults.standard.string(forKey: "layout") ?? "") ?? .focus
 
     /// Called when a session's surface view is created or replaced, so the window can mount it.
@@ -213,7 +216,7 @@ final class SessionStore: ObservableObject {
         persists = false
         whoIsSignedIn = { _ in nil }
         tileOrder = []
-        selectedID = previewSessions.first?.id
+        selectedID = previewSessions.first { !$0.spec.isSubagent }?.id
         recent = previewSessions.map(\.id)
         for session in previewSessions { outlines[session.id] = SessionOutline(session) }
     }
@@ -235,16 +238,17 @@ final class SessionStore: ObservableObject {
     var visibleIDs: [UUID] {
         // While the last run's sessions come back, only the first one shows. Laid out half full,
         // split and grid would drop the missing tiles from the saved arrangement for good.
+        let selectedID = selected?.spec.isSubagent == true ? nil : self.selectedID
         if restoration.isUnderWay { return selectedID.map { [$0] } ?? [] }
         switch layout {
         case .focus:
             // A detached session shows in its own window; the canvas falls back to one it holds.
             guard let selected, selected.isDetached else { return selectedID.map { [$0] } ?? [] }
-            let onCanvas = sessions.filter { !$0.isMinimized && !$0.isSumi && !$0.isDetached }
+            let onCanvas = sessions.filter { !$0.isMinimized && !$0.isSumi && !$0.spec.isSubagent && !$0.isDetached }
             let ids = Set(onCanvas.map(\.id))
             return (recent.first { ids.contains($0) } ?? onCanvas.first?.id).map { [$0] } ?? []
         case .split:
-            let hidden = Set(sessions.filter { $0.isMinimized || $0.isSumi || $0.isDetached }.map(\.id))
+            let hidden = Set(sessions.filter { $0.isMinimized || $0.isSumi || $0.spec.isSubagent || $0.isDetached }.map(\.id))
             let pair = Set(recent.filter { !hidden.contains($0) }.prefix(2))
             return arranged(sessions.filter { pair.contains($0.id) }).map(\.id)
         case .grid:
@@ -254,7 +258,7 @@ final class SessionStore: ObservableObject {
             return arranged(sessions.filter { session in
                 (session.kind != .server || session.pinnedToGrid || session.id == selectedID)
                     && (!isExited(session) || session.id == selectedID)
-                    && !session.isMinimized && !session.isSumi && !session.isDetached
+                    && !session.isMinimized && !session.isSumi && !session.spec.isSubagent && !session.isDetached
             }).map(\.id)
         }
     }
@@ -280,14 +284,14 @@ final class SessionStore: ObservableObject {
     /// Parks a session on the shelf (or brings it back). Minimizing the focused tile moves focus
     /// to the next one on screen.
     func setMinimized(_ session: TerminalSession, _ minimized: Bool) {
-        guard session.isMinimized != minimized else { return }
+        guard !session.spec.isSubagent, session.isMinimized != minimized else { return }
         session.spec.minimized = minimized ? true : nil
         persist()
         if minimized, selectedID == session.id {
             // Focus shows only the selection, so there may be nothing else on screen: fall back
             // like close does, to a session the canvas holds.
             let next = visibleIDs.first { $0 != session.id }.flatMap { id in sessions.first { $0.id == id } }
-                ?? sessions.last { $0.id != session.id && !$0.isSumi && !$0.isMinimized && !$0.isDetached }
+                ?? sessions.last { $0.id != session.id && !$0.isSumi && !$0.spec.isSubagent && !$0.isMinimized && !$0.isDetached }
             select(next)
         } else {
             onArrangementChange?()
@@ -321,7 +325,7 @@ final class SessionStore: ObservableObject {
 
     /// Sidebar order: needs-you first, then by creation.
     var grouped: [(title: String, sessions: [TerminalSession])] {
-        let sorted = sessions.sorted {
+        let sorted = sessions.filter { !$0.spec.isSubagent }.sorted {
             ($0.state.groupRank, $0.spec.createdAt) < ($1.state.groupRank, $1.spec.createdAt)
         }
         var groups: [(String, [TerminalSession])] = []
@@ -336,7 +340,7 @@ final class SessionStore: ObservableObject {
         return groups.map { (title: $0.0, sessions: $0.1) }
     }
 
-    var attentionCount: Int { sessions.filter { $0.state.needsAttention }.count }
+    var attentionCount: Int { sessions.filter { $0.needsUserAttention }.count }
     var reviewCount: Int { sessions.filter(\.readyForReview).count }
 
     /// Creation order everywhere: positions never shift when states change, so muscle memory
@@ -347,7 +351,7 @@ final class SessionStore: ObservableObject {
     var projects: [(name: String, agents: [TerminalSession])] {
         var order: [String] = []
         var groups: [String: [TerminalSession]] = [:]
-        for session in sessions where session.kind.isAgent && !session.isSumi && !session.isChromeHelper {
+        for session in sessions where session.kind.isAgent && !session.isSumi && !session.isChromeHelper && !session.spec.isSubagent {
             let name = session.git?.project ?? "Scratch"
             if groups[name] == nil { order.append(name) }
             groups[name, default: []].append(session)
@@ -397,7 +401,15 @@ final class SessionStore: ObservableObject {
                 var differs = false
                 for session in self.sessions where changed.contains(session.id) {
                     let outline = SessionOutline(session)
-                    if self.outlines.updateValue(outline, forKey: session.id) != outline { differs = true }
+                    let before = self.outlines.updateValue(outline, forKey: session.id)
+                    if let phase = outline.helperPhase {
+                        guard before?.helperPhase != phase else { continue }
+                        self.helperPhaseChanged(session, from: before?.helperPhase)
+                        if (phase == .waiting) != (before?.helperPhase == .waiting) {
+                            differs = true
+                            self.notifier.updateBadge(count: self.attentionCount)
+                        }
+                    } else if before != outline { differs = true }
                 }
                 if differs { self.objectWillChange.send() }
             }
@@ -505,15 +517,19 @@ final class SessionStore: ObservableObject {
         childCancellables[session.id] = session.objectWillChange.sink { [weak self, id = session.id] _ in
             self?.childWillChange(id)
         }
-        onSurfaceChange?(session)
-        if select { self.select(session) } else { arrangementDue = true }
+        if session.spec.isSubagent {
+            session.parkHelperSurface()
+        } else {
+            onSurfaceChange?(session)
+            if select { self.select(session) } else { arrangementDue = true }
+        }
         persist()
         if session.kind.isAgent, session.state == .starting { onAgentStarting?() }
         if !resume { startDevServerIfConfigured(for: session, config: prepared.config) } else { loadTurns(session) }
         if resume { returnToDesk(session) }
         if !resume { recordAgentStart(session, restarted: false) }
-        // Claude copies `.worktreeinclude` files into its own worktrees.
-        if !resume, spec.kind != .claude, spec.isWorktree { warmWorktree(session) }
+        // Claude copies the includes itself only in a worktree it owns.
+        if !resume, spec.worktreeName == nil, spec.isWorktree { warmWorktree(session) }
         // Without a prompt hook (Codex), an agent started with a task never rests before its
         // first turn, so that turn's start is recorded here.
         if spec.kind.adapter?.reportsPrompts == false, !resume, let task, !task.isEmpty {
@@ -554,6 +570,9 @@ final class SessionStore: ObservableObject {
         // a Chromium renderer.
         // Its workspace's dev server goes too: restored without it, it would hold the port forever.
         if session.kind.isAgent { (browsers(ownedBy: session) + servers(ownedBy: session)).forEach(close) }
+        if inspectedHelper === session { inspectedHelper = nil }
+        if !queuedHelpers.isEmpty { queuedHelpers.removeAll { $0.delegatedBy?.session == session.id } }
+        agentTools.localHelpers.forget(session.id)
         chromeHelpers.sessionClosed(session)
         dropAllApprovals(for: session)
         delegatedChildGone(session, .closed)
@@ -593,12 +612,12 @@ final class SessionStore: ObservableObject {
         outlines[session.id] = nil
         addressBook.forget(session.id)
         recent.removeAll { $0 == session.id }
-        onRemove?(session)
+        if !session.spec.isSubagent { onRemove?(session) }
         // Next in view, so closing a tile never brings back one the shelf or a window holds.
         if selectedID == session.id {
             select(visibleIDs.compactMap { id in sessions.first { $0.id == id } }.last
-                ?? sessions.last { !$0.isSumi && !$0.isMinimized && !$0.isDetached })
-        } else {
+                ?? sessions.last { !$0.isSumi && !$0.spec.isSubagent && !$0.isMinimized && !$0.isDetached })
+        } else if !session.spec.isSubagent {
             // The others re-flow into the space it left. A status-style refresh: the selection
             // didn't change, so keyboard focus stays where the user is (Sumi or ht may close it).
             onStatusChange?()
@@ -610,6 +629,13 @@ final class SessionStore: ObservableObject {
     func select(_ session: TerminalSession?) {
         // Sumi has no tile; choosing it opens its panel.
         if let session, session.isSumi { onShowSumi?(); return }
+        if let session, session.spec.isSubagent {
+            session.unread = false
+            inspectedHelper = session
+            onShowHelper?()
+            return
+        }
+        if inspectedHelper != nil { inspectedHelper = nil }
         if let previous = selected { previous.lastViewedAt = Date() }
         // Choosing a minimized session is asking for it back.
         if let session, session.isMinimized {
@@ -670,6 +696,7 @@ final class SessionStore: ObservableObject {
     }
 
     func sessionSurfaceReplaced(_ session: TerminalSession) {
+        guard !session.spec.isSubagent else { return session.parkHelperSurface() }
         onSurfaceChange?(session)
         onArrangementChange?()
     }
@@ -694,7 +721,7 @@ final class SessionStore: ObservableObject {
     // MARK: - Navigation
 
     func selectNextNeedingAttention() {
-        let next = AttentionOrder.next(sessions.map(AttentionOrder.Item.init), after: selectedID)
+        let next = AttentionOrder.next(sessions.map(AttentionOrder.Item.init), after: inspectedHelper?.id ?? selectedID)
         if let next, let session = sessions.first(where: { $0.id == next }) { select(session) }
     }
 
@@ -724,7 +751,7 @@ final class SessionStore: ObservableObject {
         turnStateChanged(session)
         notifier.updateBadge(count: attentionCount)
         if previous == .working { markFinished(session) }
-        statusChanged(session, from: previous)
+        if !session.spec.isSubagent { statusChanged(session, from: previous) }
         chromeHelpers.stateChanged(session)
         // Sumi hears nothing of a Chrome helper: what it says comes from the user's signed-in pages.
         if !session.isChromeHelper { reportToSumi(session, from: previous) }
@@ -803,6 +830,7 @@ final class SessionStore: ObservableObject {
 
     /// Clicking into a tile's terminal makes it the selected session.
     func sessionFocused(_ session: TerminalSession) {
+        guard !session.spec.isSubagent else { return }
         if selectedID != session.id { select(session) }
         else if session.finishedUnseen { session.finishedUnseen = false; onTileChange?(session) }
     }
@@ -814,7 +842,7 @@ final class SessionStore: ObservableObject {
     /// stays marked for a few minutes or until the user clicks into it, unless it is the only
     /// terminal on screen and they were already looking at it.
     func markFinished(_ session: TerminalSession) {
-        guard session.kind.isAgent, session.state == .idle, session.runningSubagents.isEmpty,
+        guard session.kind.isAgent, !session.spec.isSubagent, session.state == .idle, session.runningSubagents.isEmpty,
               !(selectedID == session.id && NSApp.isActive && visibleIDs.count <= 1) else { return }
         session.finishedUnseen = true
         let finishedAt = session.stateChangedAt
@@ -1093,6 +1121,7 @@ private struct SessionOutline: Equatable {
     let summary: String?
     let cwd: String
     let git: GitInfo?
+    let helperPhase: HelperPhase?
     let pinnedToGrid: Bool
     let minimized: Bool
     let readyForReview: Bool
@@ -1106,6 +1135,7 @@ private struct SessionOutline: Equatable {
         summary = session.summary
         cwd = session.spec.cwd
         git = session.git
+        helperPhase = session.spec.isSubagent ? session.helperPhase : nil
         pinnedToGrid = session.pinnedToGrid
         minimized = session.isMinimized
         readyForReview = session.readyForReview

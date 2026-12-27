@@ -117,6 +117,8 @@ Servers start on the agent's own `$PORT` and show under *Servers and shells* in 
 Agents drive the browsers through [`chrome-devtools-mcp`](https://github.com/ChromeDevTools/chrome-devtools-mcp) (Node.js required), attached to Chromium's DevTools port on 127.0.0.1. Read-only tools (snapshots, screenshots, console, network) run without asking; navigating, clicking, typing, and scripts ask first.
 
 ## Agents that talk to each other
+Click a nested helper to see its task, activity, files and reply, send a message or stop it. **Open Terminal** gives it a tile. Right-click the tile’s sidebar row and choose **Show as Subagent** to put it back. Idle local helpers sleep after reporting and wake on a message.
+
 Every agent started in Tako gets a `tako` MCP server (tools `mcp__tako__*`; answers Tako learned for the old `mcp__hyperterm__*` names carry over):
 
 | Tool | What it does |
@@ -127,7 +129,8 @@ Every agent started in Tako gets a `tako` MCP server (tools `mcp__tako__*`; answ
 | `set_status` | Post a one-line status to its card |
 | `rename_terminal` | Rename itself as the work changes (`@auth-refactor` → `@fix-login`); old names keep working |
 | `start_server` / `restart_server` / `stop_server` | Run dev servers in their own labeled terminals, and hear whether they came up. Starting one asks you first; an agent stops only servers it started |
-| `start_agent` | Delegate a self-contained subtask to a new Claude or Codex agent in its own worktree. Asks you first; the new agent inherits the parent's account and permission choices, and its result (status, final reply, branch, changed files) goes back by itself |
+| `start_agent` | Start Claude Code, Codex or Antigravity under the calling agent, up to two levels deep. Call several times for parallel work. Set `helpers` on the first call for one approval of matching starts this turn, or `show: "terminal"` for a tile. Replies and changed files return automatically. |
+| `close_terminal` | Close a subagent you started and keep its work, or use `stop_only` to interrupt its turn. |
 | `wait_for` | Block until another agent finishes its turn, waits on you or exits, or until a server prints a matching line, instead of polling |
 | `agent_changes` | Another agent's branch, commits since its base, changed files and optionally the patch, to review or build on its work |
 | `team_board` | A per-repository board shared across worktrees: signed notes for decisions and API contracts (kept in `.git/tako-board.json`), and file claims. A claim on a path someone else holds is refused and the holder is asked to release it; claims show in `list_terminals` and end when the agent exits |

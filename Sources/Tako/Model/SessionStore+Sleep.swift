@@ -10,6 +10,11 @@ extension SessionStore {
         guard session.kind.isAgent, !session.spec.isCloud, !session.isSumi, !session.isChromeHelper, !session.isAsleep, !session.isWaking, session.cloudMove == nil,
               session.state == .idle, session.runningSubagents.isEmpty, session.backgroundShells == 0, session.pendingMessages.isEmpty, session.inputIsEmpty,
               let id = session.spec.agentSessionId, isSafeIdentifier(id) else { return false }
+        if session.spec.isSubagent {
+            guard session.spec.delegatedBy?.reported == true, session.delegatedReport.awaitingDelivery == nil,
+                  !session.delegatedReport.isDue, !session.signInNeeded, session.turnLog.isQuiet, !session.turnLog.running,
+                  busyHelpers(of: session).isEmpty else { return false }
+        }
         if session.kind.adapter?.canSleep(session.spec) == false { return false }
         // A conversation that never had a turn has nothing to resume.
         let hadTurn = session.summary != nil || session.timeline.contains { $0.kind == .prompt }
@@ -21,7 +26,7 @@ extension SessionStore {
         guard canSleep(session) else { return }
         session.fallAsleep()
         persist()
-        onStatusChange?()
+        if !session.spec.isSubagent { onStatusChange?() }
     }
 
     /// Resumes an asleep agent's conversation in the same terminal. No-op when awake.
@@ -29,6 +34,6 @@ extension SessionStore {
         guard session.isAsleep else { return }
         session.wakeUp()
         persist()
-        onStatusChange?()
+        if !session.spec.isSubagent { onStatusChange?() }
     }
 }

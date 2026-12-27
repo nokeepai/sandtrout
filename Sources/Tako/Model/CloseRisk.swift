@@ -71,6 +71,10 @@ struct CloseRisk: Equatable {
         case .needsInput(let reason): risk.add(.waiting, "it is waiting for an answer: \(reason)", [reason])
         default: break
         }
+        let helpers = session.store?.busyHelpers(of: session) ?? []
+        if !helpers.isEmpty {
+            risk.add(.subagents, "it has \(helpers.count) active helpers", helpers.map(\.uuidString))
+        }
         let subagents = session.runningSubagents.count
         if subagents > 0 { risk.add(.subagents, "\(subagents) subagent\(subagents == 1 ? " is" : "s are") still running", Array(session.runningSubagents.keys)) }
         if session.backgroundShells > 0, session.state == .idle {

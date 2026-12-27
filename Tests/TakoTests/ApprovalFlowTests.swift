@@ -48,6 +48,22 @@ final class ApprovalFlowTests: XCTestCase {
         XCTAssertEqual(sink.requests.first?.content.body, "Bash: make")
     }
 
+    func testHiddenHelperGetsTheSameApprovalBannerAndAnswer() {
+        let (store, api, sink) = notifying()
+        api.spec.delegatedBy = Delegator(session: UUID(), label: "lead")
+        api.spec.show = .subagent
+        let replies = Replies()
+        store.registerApproval(for: api, source: "claude", payload: bash("make")) { replies.texts.append($0.text) }
+        XCTAssertTrue(store.visibleIDs.isEmpty)
+        XCTAssertEqual(store.attentionCount, 1)
+        XCTAssertEqual(sink.requests.map(\.content.title), ["@api wants to run"])
+        store.select(api)
+        XCTAssertTrue(store.answerTarget === api)
+        _ = store.answer(api, .approve)
+        XCTAssertEqual(replies.texts.count, 1)
+        XCTAssertFalse(api.hasHookApproval)
+    }
+
     func testALeftoverBannerCannotAnswerTheNextRequest() throws {
         let (store, api, sink) = notifying()
         var answers: [PromptAnswer] = []

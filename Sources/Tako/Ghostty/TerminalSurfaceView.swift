@@ -441,6 +441,13 @@ final class TerminalSurfaceView: NSView, @preconcurrency NSTextInputClient {
         pushSize(newSize)
     }
 
+    /// Without a tile there is no first layout to size the PTY or sync focus.
+    func parkOutsideWindow() {
+        pushSize(frame.size)
+        reportsUnfocused = true
+        setOccluded(true)
+    }
+
     private func pushSize(_ size: NSSize) {
         guard surface != nil, size.width > 0, size.height > 0 else { return }
         let scaled = convertToBacking(size)

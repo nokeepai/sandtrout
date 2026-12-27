@@ -17,6 +17,7 @@ struct AgentToolsState {
     var questions: [String: HeldQuestion] = [:]
     /// Takes the question last put on screen down again; set by the window that shows it.
     var dismissQuestion: (() -> Void)?
+    var localHelpers = LocalHelperGrants()
     /// Numbers the user sets in a question on screen, by its key, and those of the one being asked now.
     var swarmOffers: [String: SwarmOffer] = [:]
     var swarmBeingAsked: SwarmOffer?
@@ -416,7 +417,7 @@ extension SessionStore {
         if !userIsLooking(at: session) { session.unread = true }
         let banner = notifiesUser
             ? notifier.post(session: session, title: "@\(session.label)", body: text, foreground: true, kind: .note, now: now) : .cardOnly
-        onStatusChange?()
+        if !session.spec.isSubagent { onStatusChange?() }
         return .success(banner.report)
     }
 }

@@ -181,6 +181,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         inspector.isCollapsed = true
         split.addSplitViewItem(inspector)
         inspectorItem = inspector
+        inspector.publisher(for: \.isCollapsed)
+            .filter { $0 }
+            .sink { [weak store] _ in MainActor.assumeIsolated { store?.inspectedHelper = nil } }
+            .store(in: &subscriptions)
         split.splitView.autosaveName = "KuronamiWorkspace.v3"
         // The inspector opens on demand (review chip, ⌥⌘R); don't restore it open and empty.
         DispatchQueue.main.async { inspector.isCollapsed = true }
@@ -304,6 +308,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             else if session.isDetached { self?.detachedTiles.close(session) }
             else { self?.terminalArea.unmount(session) }
         }
+        store.onShowHelper = { [weak self] in self?.inspectorItem?.isCollapsed = false }
         store.onShowSumi = { [weak self] in self?.sumiDock.open() }
         store.onShowDetached = { [weak self] session in self?.detachedTiles.show(session) }
         store.onDetach = { [weak self] session in self?.detach(session) }
@@ -368,7 +373,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     /// Pops a tile out of the canvas into its own window, opening where the tile was.
     func detach(_ session: TerminalSession) {
-        guard !session.isDetached, !session.isSumi else { return }
+        guard !session.isDetached, !session.isSumi, !session.spec.isSubagent else { return }
         let frame = terminalArea.screenFrame(of: session.id)
         session.isDetached = true
         terminalArea.unmount(session)
@@ -717,7 +722,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard session.kind != .browser else { store.close(session); return }
         // A shell or server reads as running while it lives, so it holds work only while a program
         // other than its shell is running in it.
-        let running = session.state == .working || session.state.needsAttention
+        let running = !store.busyHelpers(of: session).isEmpty || session.state == .working || session.state.needsAttention
             || (session.state == .running && (session.kind.isAgent || session.foregroundProcess != nil || session.nestedShells > 0))
         let spec = session.spec
         guard spec.isWorktree else {
@@ -739,6 +744,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let spec = session.spec
         var parts: [String] = []
         if let risk, !risk.isEmpty { parts.append(risk.headline(base: spec.baseBranch) + ".") }
+        if !store.busyHelpers(of: session).isEmpty {
+            parts.append("Active helpers will stay in the sidebar. Queued starts will be cancelled.")
+        }
         if running { parts.append(session.kind.isAgent ? "Still working." : "Still running.") }
         let canMerge = !running && spec.isWorktree && spec.baseBranch != nil && risk?.isEmpty == false && risk?.baseUnknown != true
         let leaveTitle = running ? (archive ? "Stop and archive" : "Stop and close") : archive ? "Archive, keep work on branch" : "Close, leave work in folder"
@@ -887,6 +895,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         // Sumi's panel is the window's child and would be left open with nothing under it.
         sumiDock.close(restoreFocus: false)
+        store.inspectedHelper = nil
         sender.orderOut(nil)
         return false
     }

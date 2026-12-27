@@ -63,7 +63,9 @@ enum Workspaces {
         // A detached HEAD has no branch to merge back into; "HEAD" would read as one.
         spec.baseBranch = info.branch == "HEAD" ? nil : info.branch
         switch spec.kind {
-        case .claude:
+        // Claude can remove its own worktree on exit. A sleeping subagent needs
+        // the same folder on wake, so Tako owns that worktree.
+        case .claude where !spec.isSubagent:
             spec.cwd = info.root
             spec.worktreeName = spec.label
             spec.worktreeBranch = "worktree-\(spec.label)"

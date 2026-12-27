@@ -166,7 +166,7 @@ extension SessionStore {
 
     /// What Claude's footer shows, as the user may have changed it with Shift-Tab, else the mode it
     /// was launched in. With neither it is on the CLI's default, taken to be the one that asks first.
-    private func modeNow(_ session: TerminalSession) -> PermissionMode {
+    func modeNow(_ session: TerminalSession) -> PermissionMode {
         let launched = session.spec.options?.mode ?? .supervised
         guard session.kind == .claude, !session.isAsleep, !session.dialogOnScreen else { return launched }
         let screen = session.surface.readViewport()

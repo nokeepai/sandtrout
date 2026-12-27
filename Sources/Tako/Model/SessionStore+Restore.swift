@@ -62,8 +62,8 @@ struct Restoration {
     /// What was on screen when Tako quit; else the first session with a tile. Never Sumi:
     /// selecting it opens its panel instead.
     var firstOnScreen: UUID? {
-        if let id = marks.selected, let spec = waiting[id], spec.sumi != true, spec.minimized != true { return id }
-        let shown = order.filter { waiting[$0].map { $0.sumi != true } ?? false }
+        if let id = marks.selected, let spec = waiting[id], spec.sumi != true, !spec.isSubagent, spec.minimized != true { return id }
+        let shown = order.filter { waiting[$0].map { $0.sumi != true && !$0.isSubagent } ?? false }
         return shown.first { waiting[$0]?.minimized != true } ?? shown.first
     }
 }
@@ -189,7 +189,7 @@ extension SessionStore {
         finishMovesCutOff()
         restoreMessages()
         restoration.isUnderWay = false
-        if selectedID == nil { select(sessions.first { !$0.isSumi }) }
+        if selectedID == nil { select(sessions.first { !$0.isSumi && !$0.spec.isSubagent }) }
         onStatusChange?()
         guard !held.isEmpty else { return }
         Task { await bringBackHeld(held, copies: copies, patience: patience) }
@@ -212,7 +212,7 @@ extension SessionStore {
         restoreTyped(session)
         if marks?.midTurn == true, Self.canBeInterrupted(session.spec) { interrupted.insert(id) }
         // The first one is what the user sees while the rest come; their own choice stands.
-        if selectedID == nil, !session.isSumi { select(session) }
+        if selectedID == nil, !session.isSumi, !session.spec.isSubagent { select(session) }
     }
 
     /// Sessions whose old copy outlived the sweep, SIGKILL included: rare, and starting them

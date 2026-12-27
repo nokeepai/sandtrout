@@ -38,7 +38,13 @@ final class TerminalSession: ObservableObject, Identifiable {
     var portsSeen = PortsSeen()
     @Published var foregroundProcess: String?
     /// Background shells under the agent CLI, from the last process snapshot (see `canSleep`).
-    var backgroundShells = 0
+    var backgroundShells = 0 {
+        didSet {
+            guard spec.isSubagent, (oldValue == 0) != (backgroundShells == 0) else { return }
+            objectWillChange.send()
+            if backgroundShells == 0 { store?.scheduleHelperSleep(self) }
+        }
+    }
     /// Scripts running in a shell or server terminal, from the last process snapshot.
     var nestedShells = 0
     /// The agent CLI someone started by hand in this shell ("agy"), from the last process snapshot.

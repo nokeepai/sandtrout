@@ -13,7 +13,9 @@ struct InspectorView: View {
 
     var body: some View {
         Group {
-            if let session = store.selected {
+            if let child = store.inspectedHelper {
+                SubagentInspector(session: child, store: store, actions: actions).id(child.id)
+            } else if let session = store.selected {
                 InspectorContent(session: session, store: store, actions: actions)
                     .id(session.id)
             } else {
@@ -949,7 +951,7 @@ private struct TurnRow: View {
 
 /// Message the agent without switching to its terminal. While it's working, messages wait in a
 /// queue and go out one per turn; "Send Now" steers the current turn instead.
-private struct FollowUp: View {
+struct FollowUp: View {
     @ObservedObject var session: TerminalSession
     @State private var text = ""
     @State private var status: String?
