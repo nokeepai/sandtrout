@@ -22,7 +22,7 @@ clean_env = {k: v for k, v in os.environ.items() if not k.startswith("HT_")}
 METRICS = {
     "launch_window_ms": ("ms", "process start to the main window visible with its contents, no saved sessions"),
     "launch_ready_ms": ("ms", "process start to the control socket answering, no saved sessions"),
-    "launch_restored_window_ms": ("ms", "process start to the window visible, 12 saved sessions"),
+    "launch_restored_window_ms": ("ms", "process start to the window visible with its contents, 12 saved sessions (a bare window shows earlier; see detail.cross_check)"),
     "launch_restored_ms": ("ms", "process start to every restored terminal running its command, 12 saved sessions"),
     "launch_agents_up_ms": ("ms", "process start to the last restored agent's CLI itself running (seen from the CLI)"),
     "launch_stall_ms": ("ms", "longest main-thread block from process start until 12 sessions are restored"),
@@ -57,9 +57,25 @@ METRICS = {
     "mcp_sumi_bytes": ("bytes", "`ht mcp` instructions and tools Sumi is given"),
     "mcp_browser_bytes": ("bytes", "`ht browser-mcp` instructions and tools"),
 }
+# After the compressed load, the same 12 agents at the pace of real ones (agent.py, real_turn).
+METRICS.update({
+    "real_cpu_pct": ("% of a core", "app CPU with 12 agents at a real pace: a tool call every few seconds, a turn every minute or two"),
+    "real_children_cpu_pct": ("% of a core", "CPU of the short-lived programs the app ran meanwhile"),
+    "real_main_busy_pct": ("%", "share of that time the main thread was busy in stretches over 0.5 ms"),
+    "real_main_stall_p99_ms": ("ms", "how long a key press waits for the main thread then, 99th percentile"),
+    "real_ginstr_per_s": ("G/s", "instructions the app ran a second then: its work, whatever the clock speed"),
+    "busy_ginstr_per_s": ("G/s", "the same with 12 agents working"),
+    "even_cpu_pct": ("% of a core", "app CPU with 12 agents working while other programs keep half the cores busy, the same for both sides"),
+    "even_children_cpu_pct": ("% of a core", "CPU of the short-lived programs the app ran meanwhile"),
+    "even_main_busy_pct": ("%", "share of that time the main thread was busy in stretches over 0.5 ms"),
+    "even_main_stall_p99_ms": ("ms", "how long a key press waits for the main thread then, 99th percentile"),
+    "even_ht_p50_ms": ("ms", "`ht ls --json` then"),
+    "even_ht_p95_ms": ("ms", "the same, 95th percentile"),
+})
 # Not worth comparing on their own; they say whether two sides were offered the same conditions.
 CONTEXT = {"busy_hooks_per_s", "machine_busy_idle_pct", "machine_busy_load_pct", "launch_main_ms",
-           "launch_did_finish_ms", "launch_restored_shells_ms", "launch_restored_sessions_ms"}
+           "launch_did_finish_ms", "launch_restored_shells_ms", "launch_restored_sessions_ms", "real_hooks_per_s", "even_hooks_per_s",
+           "busy_clock_ghz", "even_clock_ghz", "real_clock_ghz"}
 
 
 def log(text):
@@ -114,6 +130,9 @@ class Bench:
         (self.work / "zdot").mkdir(parents=True)
         (self.work / "bin").mkdir()
         (self.work / "zdot/.zshrc").write_text(f"export PATH=\"{self.work}/bin:$PATH\"\nPS1='%~ %# '\nunset HISTFILE\n")
+        # Not http.server: its name lookup makes macOS ask about the local network, over the window.
+        (self.work / "server.py").write_text(f"import socket\ns = socket.create_server(('127.0.0.1', {SERVER_PORT}))\n"
+                                             "print('listening', flush=True)\nwhile True:\n    s.accept()[0].close()\n")
         claude = self.work / "bin/claude"
         claude.write_text(f"#!/bin/bash\n# argv[0] is how Tako recognises the CLI.\nexec -a claude '{self.python}' -I -S '{HERE}/agent.py' \"$@\"\n")
         claude.chmod(0o755)
@@ -181,7 +200,7 @@ class Bench:
             for i in range(1, SHELLS + 1):
                 run.check_ht("new", "shell", f"@s{i}", "--cwd", str(self.repos))
             run.check_ht("new", "server", "@web", "--cwd", str(self.repos), "--",
-                         f"'{self.python}' -m http.server {SERVER_PORT} --bind 127.0.0.1")
+                         f"'{self.python}' -I -S '{self.work}/server.py'")
             run.wait_agents([f"a{i}" for i in range(1, AGENTS + 1)], 90)
             run.wait_at_rest(SESSIONS)
             time.sleep(8)  # checkpoints and the debounced sessions.json land
@@ -274,6 +293,15 @@ class Instance:
         for agent in self.agents().values():
             os.kill(agent["pid"], sig)
 
+    def sample(self, name, seconds):
+        """Every thread's stacks, once a millisecond. It slows Tako down, so nothing is measured meanwhile."""
+        out = self.bench.out / f"{self.side.name}-{name}.sample.txt"
+        subprocess.run(["sudo", "-n", "/usr/bin/sample", str(self.pid), str(seconds), "1", "-mayDie", "-file", str(out)],
+                       capture_output=True, check=False)
+        subprocess.run(["sudo", "-n", "chmod", "644", str(out)], capture_output=True, check=False)
+        if not out.exists():
+            raise RuntimeError("sample wrote nothing")
+
     # --- ending it -----------------------------------------------------------------------------------
 
     def quit(self):
@@ -337,6 +365,9 @@ class Instance:
         return {"start": start, "end": end, "seconds": length,
                 "cpu_pct": 100 * (after["cpu"] - before["cpu"]) / length,
                 "children_cpu_pct": 100 * (after["child_cpu"] - before["child_cpu"]) / length,
+                # The same work takes more CPU time on a core that runs slower, which a less busy machine does.
+                "ginstr_per_s": (after["instructions"] - before["instructions"]) / 1e9 / length,
+                "clock_ghz": (after["cycles"] - before["cycles"]) / 1e9 / max(1e-9, after["cpu"] - before["cpu"]),
                 "helpers_cpu_pct": 100 * helper_cpu / length,
                 "wakeups_per_s": (after["wakeups"] - before["wakeups"]) / length,
                 "spawns_per_min": 60 * count / length, "spawned": dict(sorted(spawns.commands.items(), key=lambda x: -x[1])),
@@ -484,6 +515,8 @@ def record_launch(side, run, saved):
 
 
 def launches(bench, sides, count):
+    if count == 0:
+        return
     for saved in (False, True):
         kind = "restored" if saved else "empty"
         for side in sides:  # not counted: the first run after a build reads the bundle from disk
@@ -564,10 +597,19 @@ def steady(bench, side, index, options):
         side.add("main_thread_stall_p99_ms", press_wait(blocks, busy["seconds"], 0.99))
         side.add("main_thread_busy_pct", 100 * sum(length for _, length in blocks) / 1000 / busy["seconds"])
         side.note("longest_blocks_ms", sorted((round(length, 1) for _, length in blocks), reverse=True)[:20])
+        if busy["ginstr_per_s"]:
+            side.add("busy_ginstr_per_s", busy["ginstr_per_s"])
+            side.add("busy_clock_ghz", busy["clock_ghz"])
+        if options.even:
+            even_load(side, run, options)
+        if options.sample:
+            run.sample(f"busy-{index}", options.sample)
         run.signal_agents(signal.SIGUSR2)
         wait_for("agents at rest", 30, lambda: len(list((bench.state / "rested").glob("*.json"))) == AGENTS + EXTRA, 0.2)
         time.sleep(5)
         side.add("footprint_after_load_mb", run.footprint_mb())
+        if options.real:
+            real_pace(bench, side, run, index, options)
         errors = bench.state / "hook-errors.txt"
         if errors.exists():
             side.note("hook_errors", errors.read_text().splitlines()[:20])
@@ -584,6 +626,49 @@ def steady(bench, side, index, options):
             if (bench.home / name).exists():
                 shutil.copy(bench.home / name, bench.out / f"{side.name}-{index}-{name}")
         run.stop()
+
+
+def even_load(side, run, options):
+    """The busy window again with half the cores kept spinning by something else, the same for both
+    sides: a side whose own children do less leaves the machine quieter, its cores then run slower,
+    and its CPU time and waits would come out longer for the same work."""
+    spinners = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(max(1, (os.cpu_count() or 2) // 2))]
+    try:
+        time.sleep(3)
+        even = run.window(options.even)
+        add_latency(side, "even_ht", run.probe_ht(options.probes))
+    finally:
+        for spinner in spinners:
+            spinner.kill()
+            spinner.wait()
+    blocks = run.main_blocks(even["start"], even["end"])
+    side.add("even_cpu_pct", even["cpu_pct"])
+    side.add("even_children_cpu_pct", even["children_cpu_pct"])
+    side.add("even_main_busy_pct", 100 * sum(length for _, length in blocks) / 1000 / even["seconds"])
+    side.add("even_main_stall_p99_ms", press_wait(blocks, even["seconds"], 0.99))
+    side.add("even_hooks_per_s", even["hooks_per_s"])
+    if even["ginstr_per_s"]:
+        side.add("even_clock_ghz", even["clock_ghz"])
+    side.note("even_windows", {**even, "spinners": len(spinners), "cores": os.cpu_count()})
+
+
+def real_pace(bench, side, run, index, options):
+    (bench.state / "real-pace").touch()
+    run.signal_agents(signal.SIGUSR1)
+    time.sleep(10)
+    real = run.window(options.real)
+    blocks = run.main_blocks(real["start"], real["end"])
+    side.add("real_cpu_pct", real["cpu_pct"])
+    side.add("real_children_cpu_pct", real["children_cpu_pct"])
+    side.add("real_main_busy_pct", 100 * sum(length for _, length in blocks) / 1000 / real["seconds"])
+    side.add("real_main_stall_p99_ms", press_wait(blocks, real["seconds"], 0.99))
+    side.add("real_hooks_per_s", real["hooks_per_s"])
+    if real["ginstr_per_s"]:
+        side.add("real_ginstr_per_s", real["ginstr_per_s"])
+        side.add("real_clock_ghz", real["clock_ghz"])
+    side.note("real_windows", real)
+    if options.sample:
+        run.sample(f"real-{index}", options.sample)
 
 
 def front_app():
@@ -676,23 +761,26 @@ def result(side, machine, self_test, conditions):
 def machine_facts():
     def read(*command):
         return subprocess.run(command, capture_output=True, text=True, check=False).stdout.strip()
-    displays = read("system_profiler", "SPDisplaysDataType")
+    watcher = os.environ.get("CLIMB_WINDOW_WATCHER")
     return {"model": read("sysctl", "-n", "hw.model"), "cpu": read("sysctl", "-n", "machdep.cpu.brand_string"),
             "cores": int(read("sysctl", "-n", "hw.ncpu") or 0), "memory_gb": int(read("sysctl", "-n", "hw.memsize") or 0) / 2**30,
             "macos": read("sw_vers", "-productVersion"), "virtual": read("sysctl", "-n", "kern.hv_vmm_present") == "1",
             "login_shell": read("dscl", ".", "-read", f"/Users/{os.environ.get('USER', '')}", "UserShell").split(" ")[-1],
-            "displays": [line.strip() for line in displays.splitlines() if re.search(r"Chipset|Metal|Resolution|Looks like", line)]}
+            "display": read(watcher) if watcher else "unknown"}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("apps", nargs="+", metavar="name=Tako.app")
     parser.add_argument("--out", required=True)
-    parser.add_argument("--launches", type=int, default=5)
-    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--launches", type=int, default=8)
+    parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--idle", type=float, default=60)
     parser.add_argument("--busy", type=float, default=40)
     parser.add_argument("--probes", type=int, default=120)
+    parser.add_argument("--real", type=float, default=60, help="seconds at a real pace (0: skip)")
+    parser.add_argument("--even", type=float, default=30, help="seconds of the busy load with half the cores spinning (0: skip)")
+    parser.add_argument("--sample", type=int, default=0, help="seconds to profile Tako after each busy window (0: don't)")
     parser.add_argument("--late-idle", action="store_true")
     options = parser.parse_args()
     out = pathlib.Path(options.out)
@@ -705,8 +793,9 @@ def main():
     self_test = proc.self_test()
     log(f"counters: {self_test}")
     conditions = {"sessions": f"{AGENTS} stand-in claude, {SHELLS} shells, 1 server", "working_agents": AGENTS + EXTRA,
+                  "pace": "compressed: each agent takes a turn about every 4 s and a tool call every 0.3 s, far faster than a real one",
                   "layout": "grid", "configuration": "Release", "idle_window_s": options.idle, "busy_window_s": options.busy,
-                  "probes_per_round": options.probes, "launch_runs": options.launches, "steady_rounds": options.rounds,
+                  "real_window_s": options.real, "probes_per_round": options.probes, "launch_runs": options.launches, "steady_rounds": options.rounds,
                   "launches_are_warm": "one launch of each side runs first and isn't counted; a cold disk cache isn't measured",
                   "idle_window_starts": "15 s after launch, within the two minutes Tako watches new agents' startup screens"}
     # A short path: the control socket's must fit in 104 bytes. Resolved: Tako compares real paths.
