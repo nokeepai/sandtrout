@@ -66,7 +66,7 @@ extension SessionStore {
             AnswerTarget.Item(id: $0.id, isWaiting: $0.state.needsAttention, since: $0.stateChangedAt,
                               hasMoreInLine: queuedApprovals[$0.id]?.isEmpty == false)
         }
-        let id = AnswerTarget.choose(items, selected: selectedID)
+        let id = AnswerTarget.choose(items, selected: inspectedHelper?.id ?? selectedID)
         return sessions.first { $0.id == id }
     }
 

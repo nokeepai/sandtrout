@@ -86,6 +86,7 @@ struct ControlRequest: Codable {
     /// For `new` in the cloud: what one yes is asked for, that is helpers in all for this task, the
     /// boxes they may use, and dollars today. From a worker only `helpers`, as a suggestion.
     var helpers: Int?
+    var show: String?
     var boxes: Int?
     var dollars: Double?
     /// For `history` reopen: labels or ids of closed sessions. For `wait`: several terminals.

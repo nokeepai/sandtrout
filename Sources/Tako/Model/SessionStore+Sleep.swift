@@ -6,6 +6,10 @@ extension SessionStore {
     /// Only an idle agent at an empty prompt, with a conversation to resume and no subagents or
     /// background shells still running (quitting would end them), can sleep.
     func canSleep(_ session: TerminalSession) -> Bool {
+        if session.spec.isSubagent {
+            guard session.spec.delegatedBy?.reported == true, session.delegatedReport.awaitingDelivery == nil,
+                  !session.delegatedReport.isDue, busyHelpers(of: session).isEmpty else { return false }
+        }
         // A cloud agent's memory is its box's, which stops on its own.
         guard session.kind.isAgent, !session.spec.isCloud, !session.isSumi, !session.isChromeHelper, !session.isAsleep, !session.isWaking, session.cloudMove == nil,
               session.state == .idle, session.runningSubagents.isEmpty, session.backgroundShells == 0, session.pendingMessages.isEmpty, session.inputIsEmpty,
@@ -21,7 +25,7 @@ extension SessionStore {
         guard canSleep(session) else { return }
         session.fallAsleep()
         persist()
-        onStatusChange?()
+        if !session.spec.isSubagent { onStatusChange?() }
     }
 
     /// Resumes an asleep agent's conversation in the same terminal. No-op when awake.
@@ -29,6 +33,6 @@ extension SessionStore {
         guard session.isAsleep else { return }
         session.wakeUp()
         persist()
-        onStatusChange?()
+        if !session.spec.isSubagent { onStatusChange?() }
     }
 }

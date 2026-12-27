@@ -66,8 +66,8 @@ let agentToolDefinitions: [[String: Any]] = [
     ],
     [
         "name": "close_terminal",
-        "description": "Close a cloud helper you started once you have its result; its files stay.",
-        "inputSchema": ["type": "object", "properties": ["terminal": ["type": "string"]], "required": ["terminal"]],
+        "description": "Stop and close your own subagent or cloud helper. Files stay. Use stop_only to interrupt the turn and keep the session.",
+        "inputSchema": ["type": "object", "properties": ["terminal": ["type": "string"], "stop_only": ["type": "boolean"]], "required": ["terminal"]],
     ],
     [
         "name": "notify_user",

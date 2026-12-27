@@ -106,6 +106,7 @@ struct BridgeScope {
         clean.model = request.model.map { String($0.prefix(Self.maxLabel)) }
         clean.effort = request.effort.map { String($0.prefix(Self.maxLabel)) }
         clean.helpers = request.helpers
+        clean.show = request.show
         clean.place = HelperPlace.cloud.rawValue
         clean.worktree = true
         clean.call = request.call

@@ -179,6 +179,9 @@ struct LaunchSpec: Codable, Identifiable, Equatable {
     var fenced: Bool?
     /// Agents another agent started: whom the result goes back to (SessionStore+DelegatedResult).
     var delegatedBy: Delegator?
+    /// Absent on existing sessions, including helpers started before the sidebar could nest them.
+    var show: HelperPresentation?
+    var isSubagent: Bool { show == .subagent && delegatedBy != nil && kind.isAgent && sumi != true }
     /// A local Claude that works in the user's Chrome for this cloud agent (ChromeHelpers). Never saved.
     var chromeHelperFor: UUID?
 
@@ -189,7 +192,7 @@ struct LaunchSpec: Codable, Identifiable, Equatable {
     enum CodingKeys: String, CodingKey {
         case id, label, labelSource, previousLabels, kind, cwd, command, agentSessionId, summary
         case worktreeBranch, worktreeName, baseBranch, port, portSlot, url, owner, startedBy, minimized
-        case account, accountKind, options, forkOf, race, memory, asleep, cloud, cloudBox, sessionEnv, returnedConversation, fenced, delegatedBy, chromeHelperFor, resumeAt, createdAt
+        case account, accountKind, options, forkOf, race, memory, asleep, cloud, cloudBox, sessionEnv, returnedConversation, fenced, delegatedBy, show, chromeHelperFor, resumeAt, createdAt
         case sumi = "organizer"
     }
 

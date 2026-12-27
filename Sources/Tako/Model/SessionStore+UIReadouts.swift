@@ -23,7 +23,7 @@ extension SessionStore {
 
     /// Sessions that need the user, longest waiting first: who the coalesced badge stands for.
     var waitingSessions: [TerminalSession] {
-        sessions.filter { $0.state.needsAttention && !$0.isSumi }.sorted { $0.stateChangedAt < $1.stateChangedAt }
+        sessions.filter { $0.needsUserAttention && !$0.isSumi }.sorted { $0.stateChangedAt < $1.stateChangedAt }
     }
 
     /// Lists what Tako started whose terminal is gone, off the main thread.
@@ -64,7 +64,7 @@ enum AttentionOrder {
 extension AttentionOrder.Item {
     @MainActor init(_ session: TerminalSession) {
         var rank: AttentionOrder.Rank?
-        if session.state.needsAttention { rank = .blocked } else if session.unread {
+        if session.needsUserAttention { rank = .blocked } else if session.unread {
             if case .failed = session.state { rank = .failed } else { rank = .unread }
         }
         self.init(id: session.id, rank: rank, since: session.stateChangedAt)

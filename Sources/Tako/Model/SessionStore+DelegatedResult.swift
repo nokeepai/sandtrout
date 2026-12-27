@@ -11,7 +11,7 @@ struct Delegator: Codable, Equatable {
     /// helper's helper. Nil in specs saved before it was counted, which is 1.
     var depth: Int?
 
-    /// A cloud agent this deep starts no helpers of its own.
+    /// An agent this deep starts no helpers of its own.
     static let deepest = 2
     static func depth(of spec: LaunchSpec) -> Int { spec.delegatedBy.map { $0.depth ?? 1 } ?? 0 }
 }
@@ -32,6 +32,8 @@ struct DelegatedReport {
     var ownEndings = 0
     /// The turn whose result closed the task.
     var finalTurn: Int?
+    /// While the result waits at the parent's prompt, keep this helper awake.
+    var awaitingDelivery: String?
     static let ownEndingsAllowed = 3
 
     mutating func messagedParent(_ id: String) { ownMessage = id }
@@ -103,6 +105,7 @@ extension SessionStore {
 
     /// The child's turn ended, or its last subagent did: reports it once it stays at rest.
     func delegatedTurnSettled(_ child: TerminalSession) {
+        if child.spec.delegatedBy?.reported == true { scheduleHelperSleep(child) }
         guard let result = child.turnLog.last, isWorthReporting(result.status, of: child), child.runningSubagents.isEmpty else { return }
         if case .exited = child.state { return }
         let interrupted = result.status == .interrupted
@@ -217,8 +220,12 @@ extension SessionStore {
         // A wait the parent holds on the child is the message. If its turn is over nobody reads
         // the wait's answer, so the message goes too.
         let answered = answerDelegatorWaits(on: child, by: session, text)
-        if answered, session.turnLog.running { return }
+        if answered, session.turnLog.running { return scheduleHelperSleep(child) }
         let delivery = session.post(framed, from: MessageSender(child))
+        if child.spec.isSubagent, child.spec.delegatedBy?.reported == true {
+            if delivery.outcome == .delivered { scheduleHelperSleep(child) }
+            else { child.delegatedReport.awaitingDelivery = delivery.id }
+        }
         if !delivery.accepted { child.record(.note, "Its result didn't reach @\(session.label): \(delivery.reply)") }
     }
 
