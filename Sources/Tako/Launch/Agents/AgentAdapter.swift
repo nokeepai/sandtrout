@@ -62,6 +62,8 @@ protocol AgentAdapter: Sendable {
     func seed(_ directory: URL, from home: URL)
     /// The email an account's root is signed in as; nil when signed out.
     func signedInEmail(home: URL, isDefault: Bool) -> String?
+    /// The file `signedInEmail` reads, to notice a change without reading it; nil when it reads none.
+    func signInFile(home: URL, isDefault: Bool) -> URL?
 
     // MARK: Screen and processes
 
@@ -98,6 +100,7 @@ extension SessionKind {
 extension AgentAdapter {
     var sharedItems: [String] { [] }
     func memoryItems(cwds: [String]) -> [String] { [] }
+    func signInFile(home: URL, isDefault: Bool) -> URL? { nil }
 
     /// The transcript alone, for CLIs that keep a conversation in one file.
     func conversationItems(id: String, cwds: [String], root: URL) -> [String] {

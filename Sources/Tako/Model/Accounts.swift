@@ -162,6 +162,12 @@ final class AccountStore: ObservableObject {
         account.kind.adapter?.signedInEmail(home: account.homeDirectory, isDefault: account.isDefault)
     }
 
+    /// When the file an account's sign-in is read from last changed; nil when there is none.
+    nonisolated static func signInChangedAt(_ account: AgentAccount) -> Date? {
+        guard let file = account.kind.adapter?.signInFile(home: account.homeDirectory, isDefault: account.isDefault) else { return nil }
+        return (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+    }
+
     nonisolated static func jwtEmail(_ token: String) -> String? {
         let parts = token.split(separator: ".")
         guard parts.count > 1 else { return nil }
@@ -170,5 +176,51 @@ final class AccountStore: ObservableObject {
         guard let data = Data(base64Encoded: payload),
               let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return claims["email"] as? String
+    }
+}
+
+/// Who accounts are signed in as, for a view that asks on every redraw. Claude keeps the answer in
+/// a file that can be megabytes, so an account's is read when first asked for and then only when
+/// its file changed, off the main thread.
+@MainActor
+final class SignInEmails: ObservableObject {
+    struct Reading: Equatable, Sendable {
+        let email: String?
+        let changedAt: Date?
+    }
+
+    private var readings: [AgentAccount: Reading] = [:]
+    private let read: @Sendable (AgentAccount) -> String?
+    private let changedAt: @Sendable (AgentAccount) -> Date?
+
+    init(read: @escaping @Sendable (AgentAccount) -> String? = { AccountStore.signedInEmail($0) },
+         changedAt: @escaping @Sendable (AgentAccount) -> Date? = { AccountStore.signInChangedAt($0) }) {
+        self.read = read
+        self.changedAt = changedAt
+    }
+
+    func email(of account: AgentAccount) -> String? {
+        if let known = readings[account] { return known.email }
+        // The date first: a change while the file is read is then seen as one.
+        let date = changedAt(account)
+        let reading = Reading(email: read(account), changedAt: date)
+        readings[account] = reading
+        return reading.email
+    }
+
+    /// Looks again at the accounts asked about so far whose files changed. One without a file (agy,
+    /// which answers from memory) is always asked.
+    func refresh() async {
+        let known = readings, read = read, changedAt = changedAt
+        let found = await Task.detached(priority: .utility) {
+            known.reduce(into: [AgentAccount: Reading]()) { found, entry in
+                let date = changedAt(entry.key)
+                guard date == nil || date != entry.value.changedAt else { return }
+                found[entry.key] = Reading(email: read(entry.key), changedAt: date)
+            }
+        }.value
+        let differs = found.contains { readings[$0.key]?.email != $0.value.email }
+        if differs { objectWillChange.send() }
+        readings.merge(found) { $1 }
     }
 }
