@@ -25,7 +25,7 @@ METRICS = {
     "launch_restored_window_ms": ("ms", "process start to the window visible with its contents, 12 saved sessions (a bare window shows earlier; see detail.cross_check)"),
     "launch_restored_ms": ("ms", "process start to every restored terminal running its command, 12 saved sessions"),
     "launch_agents_up_ms": ("ms", "process start to the last restored agent's CLI itself running (seen from the CLI)"),
-    "launch_stall_ms": ("ms", "longest main-thread block from process start until 12 sessions are restored"),
+    "launch_stall_ms": ("ms", "longest main-thread block from process start until 12 sessions are restored and every agent's CLI runs"),
     "launch_visible_stall_ms": ("ms", "the same, only blocks that began after the window was visible"),
     "footprint_start_mb": ("MB", "app memory footprint 3 s after an empty launch"),
     "footprint_12_sessions_mb": ("MB", "app memory footprint with 12 idle sessions"),
@@ -489,7 +489,11 @@ def record_launch(side, run, saved):
     needed = ["window_ms", "socket_ms"] + (["restored_ms"] if saved else [])
     missing = [name for name in needed if name not in timing]
     side.note("launches", {"saved": saved, **{k: v for k, v in timing.items() if k not in ("t", "kind", "text")}})
-    if saved and (timing["terminals"], timing["commands"]) != (SESSIONS, AGENTS + 1):
+    # A build may bring agents back in turn. Its own count then covers only the first ones, so
+    # launch_restored_ms would compare fewer agents: launch_agents_up_ms, seen from the CLIs, holds
+    # for both, and a side whose agents don't all come up still fails there.
+    whole = saved and (timing["terminals"], timing["commands"]) == (SESSIONS, AGENTS + 1)
+    if saved and not whole and not (SHELLS + 1 < timing["terminals"] <= SESSIONS and 1 < timing["commands"] <= AGENTS):
         raise RuntimeError(f"restored {timing['terminals']} terminals and {timing['commands']} commands")
     if saved:
         up = run.wait_agents([f"a{i}" for i in range(1, AGENTS + 1)], 60)
@@ -503,12 +507,13 @@ def record_launch(side, run, saved):
         side.add("launch_did_finish_ms", timing["did_finish_ms"])
         return
     side.add("launch_restored_window_ms", timing["window_ms"])
-    side.add("launch_restored_ms", timing["restored_ms"])
-    side.add("launch_restored_shells_ms", timing["terminals_ms"])
+    if whole:
+        side.add("launch_restored_ms", timing["restored_ms"])
+        side.add("launch_restored_shells_ms", timing["terminals_ms"])
     side.add("launch_restored_sessions_ms", timing["restore_ms"])
     side.add("launch_agents_up_ms", agents_up)
     time.sleep(1.5)  # the probe writes about once a second
-    blocks = run.main_blocks(run.started, run.started + timing["restored_ms"] / 1000)
+    blocks = run.main_blocks(run.started, run.started + max(timing["restored_ms"], agents_up) / 1000)
     side.add("launch_stall_ms", max((length for _, length in blocks), default=0))
     shown = run.started + timing["window_ms"] / 1000
     side.add("launch_visible_stall_ms", max((length for start, length in blocks if start >= shown), default=0))
