@@ -254,6 +254,7 @@ extension SessionStore {
             if let next, startingAgents < RestoredStart.atOnce {
                 line.removeAll { $0 == next.id }
                 wake(next)
+                await Self.betweenTerminals()
             } else {
                 try? await Task.sleep(for: poll)
             }
@@ -329,7 +330,7 @@ extension SessionStore {
 
     /// Lets the window draw and take input, and libghostty's IO thread open the terminal's pty:
     /// making the next surface would otherwise wait for that pty with the main thread held.
-    private static func betweenTerminals() async {
+    static func betweenTerminals() async {
         let deadline = Date().addingTimeInterval(SurfacePtys.settleTimeout)
         repeat { try? await Task.sleep(for: .milliseconds(2)) } while !SurfacePtys.hasSettled() && Date() < deadline
     }

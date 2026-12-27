@@ -60,7 +60,8 @@ enum LaunchTiming {
     /// Call right after the saved sessions were recreated.
     static func watchRestore(_ sessions: [TerminalSession]) {
         mark(.restore)
-        let terminals = sessions.filter { $0.kind != .browser }
+        // One restored asleep may have no terminal yet, and none to wait for.
+        let terminals = sessions.filter { $0.kind != .browser && $0.hasTerminal }
         let commands = terminals.filter { $0.kind == .server ? $0.spec.command != nil : $0.kind.isAgent && !$0.isAsleep }
         counts = (terminals.count, commands.count)
         guard !terminals.isEmpty else { mark(.terminals); mark(.restored); return }
