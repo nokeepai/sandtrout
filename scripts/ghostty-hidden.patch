@@ -1,0 +1,441 @@
+diff --git a/src/renderer/Metal.zig b/src/renderer/Metal.zig
+index 6c7432d..759a324 100644
+--- a/src/renderer/Metal.zig
++++ b/src/renderer/Metal.zig
+@@ -40,4 +40,5 @@ const log = std.log.scoped(.metal);
+
+ layer: IOSurfaceLayer,
++generation: std.atomic.Value(usize) = .init(0),
+
+ /// MTLDevice
+@@ -157,4 +158,6 @@ pub fn init(alloc: Allocator, opts: rendererpkg.Options) !Metal {
+
+ pub fn deinit(self: *Metal) void {
++    // The host view can outlive the renderer and receive more displays.
++    self.layer.setDisplayCallback(null, null);
+     self.queue.release();
+     self.device.release();
+@@ -250,10 +253,22 @@ pub fn initTarget(self: *const Metal, width: usize, height: usize) !Target {
+ }
+
++/// Called under draw_mutex. Previously submitted frames may still be
++/// on the GPU or already queued for main-thread presentation.
++pub fn invalidatePresentations(self: *Metal) void {
++    _ = self.generation.fetchAdd(1, .monotonic);
++}
++
++pub fn isCurrent(ctx: *anyopaque, generation: usize) bool {
++    const renderer: *Renderer = @ptrCast(@alignCast(ctx));
++    return renderer.api.generation.load(.monotonic) == generation;
++}
++
+ /// Present the provided target.
+ pub inline fn present(self: *Metal, target: Target, sync: bool) !void {
+     if (sync) {
++        self.invalidatePresentations();
+         self.layer.setSurfaceSync(target.surface);
+     } else {
+-        try self.layer.setSurface(target.surface);
++        try self.layer.setSurface(target.surface, target.generation);
+     }
+ }
+@@ -405,4 +420,5 @@ pub inline fn beginFrame(
+     target: *Target,
+ ) !Frame {
++    target.generation = self.generation.load(.monotonic);
+     return try Frame.begin(.{ .queue = self.queue }, renderer, target);
+ }
+diff --git a/src/renderer/State.zig b/src/renderer/State.zig
+index e882ddc..94c620e 100644
+--- a/src/renderer/State.zig
++++ b/src/renderer/State.zig
+@@ -17,4 +17,8 @@ mutex: *std.Thread.Mutex,
+ terminal: *terminalpkg.Terminal,
+
++/// Under mutex. Search results themselves wake the renderer, so only
++/// invalidate hidden searches on terminal changes, never on every wake.
++terminal_changed: bool = true,
++
+ /// The terminal inspector, if any. This will be null while the inspector
+ /// is not active and will be set when it is active.
+diff --git a/src/renderer/Thread.zig b/src/renderer/Thread.zig
+index 5087213..541145e 100644
+--- a/src/renderer/Thread.zig
++++ b/src/renderer/Thread.zig
+@@ -52,7 +52,8 @@ stop: xev.Async,
+ stop_c: xev.Completion = .{},
+
+-/// The timer used for rendering
+-render_h: xev.Timer,
+-render_c: xev.Completion = .{},
++/// Give brief occlusions (e.g. reparenting a tile) a grace period.
++trim_h: xev.Timer,
++trim_c: xev.Completion = .{},
++trim_restarted: bool = false,
+
+ /// The timer used for draw calls. Draw calls don't update from the
+@@ -143,7 +144,7 @@ pub fn init(
+     errdefer stop_h.deinit();
+
+-    // The primary timer for rendering.
+-    var render_h = try xev.Timer.init();
+-    errdefer render_h.deinit();
++    // One-shot timer for hidden render targets.
++    var trim_h = try xev.Timer.init();
++    errdefer trim_h.deinit();
+
+     // Draw timer, see comments.
+@@ -169,5 +170,5 @@ pub fn init(
+         .wakeup = wakeup_h,
+         .stop = stop_h,
+-        .render_h = render_h,
++        .trim_h = trim_h,
+         .draw_h = draw_h,
+         .draw_now = draw_now,
+@@ -186,5 +187,5 @@ pub fn deinit(self: *Thread) void {
+     self.stop.deinit();
+     self.wakeup.deinit();
+-    self.render_h.deinit();
++    self.trim_h.deinit();
+     self.draw_h.deinit();
+     self.draw_now.deinit();
+@@ -361,11 +362,11 @@ fn drainMailbox(self: *Thread) !void {
+                 self.setQosClass();
+
+-                // If we became visible then we immediately trigger a draw.
+-                // We don't need to update frame data because that should
+-                // still be happening.
+-                if (v) self.drawFrame(false);
+-
+-                // Notify the renderer so it can update any state.
++                // Only draw after the entire mailbox (including font and
++                // resize messages) has drained and updateFrame has succeeded.
+                 self.renderer.setVisible(v);
++                if (!v) {
++                    self.trim_restarted = self.trim_c.state() == .active;
++                    if (!self.trim_restarted) self.scheduleTrim();
++                }
+
+                 // Note that we're explicitly today not stopping any
+@@ -532,24 +533,29 @@ fn wakeupCallback(
+     _ = renderCallback(t, undefined, undefined, {});
+
+-    // The below is not used anymore but if we ever want to introduce
+-    // a configuration to introduce a delay to coalesce renders, we can
+-    // use this.
+-    //
+-    // // If the timer is already active then we don't have to do anything.
+-    // if (t.render_c.state() == .active) return .rearm;
+-    //
+-    // // Timer is not active, let's start it
+-    // t.render_h.run(
+-    //     &t.loop,
+-    //     &t.render_c,
+-    //     10,
+-    //     Thread,
+-    //     t,
+-    //     renderCallback,
+-    // );
+-
+     return .rearm;
+ }
+
++fn scheduleTrim(self: *Thread) void {
++    self.trim_h.run(&self.loop, &self.trim_c, 2000, Thread, self, trimCallback);
++}
++
++fn trimCallback(
++    self_: ?*Thread,
++    _: *xev.Loop,
++    _: *xev.Completion,
++    r: xev.Timer.RunError!void,
++) xev.CallbackAction {
++    _ = r catch return .disarm;
++    const t = self_.?;
++    if (t.flags.visible) return .disarm;
++
++    // Hidden again before expiry, or the GPU is still busy.
++    if (t.trim_restarted or !t.renderer.trimTargets()) {
++        t.trim_restarted = false;
++        t.scheduleTrim();
++    }
++    return .disarm;
++}
++
+ fn drawNowCallback(
+     self_: ?*Thread,
+@@ -607,5 +613,10 @@ fn renderCallback(
+     };
+
+-    // Update our frame data
++    if (!t.flags.visible) {
++        t.renderer.updateHidden(t.state);
++        return .disarm;
++    }
++
++    const reveal = t.renderer.needs_refresh;
+     t.renderer.updateFrame(
+         t.state,
+@@ -614,6 +625,6 @@ fn renderCallback(
+         log.warn("error rendering err={}", .{err});
+
+-    // Draw
+-    t.drawFrame(false);
++    // Don't wait for a newly restarted display link on reveal.
++    t.drawFrame(reveal);
+
+     return .disarm;
+diff --git a/src/renderer/generic.zig b/src/renderer/generic.zig
+index ff632f6..acde886 100644
+--- a/src/renderer/generic.zig
++++ b/src/renderer/generic.zig
+@@ -116,4 +116,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         focused: bool,
+
++        // Only the renderer thread writes these. AppKit's synchronous
++        // display callback also reads needs_refresh under draw_mutex.
++        visible: bool = true,
++        needs_refresh: bool = false,
++
+         /// Flag to indicate that our focus state changed for custom
+         /// shaders to update their state.
+@@ -423,8 +428,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                 height: usize,
+             ) !void {
++                var target = try api.initTarget(width, height);
++                errdefer target.deinit();
+                 if (self.custom_shader_state) |*state| {
+                     try state.resize(api, width, height);
+                 }
+-                const target = try api.initTarget(width, height);
+                 self.target.deinit();
+                 self.target = target;
+@@ -1040,5 +1046,5 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             if (comptime DisplayLink != void) link: {
+                 const display_link = self.display_link orelse break :link;
+-                if (focus) {
++                if (focus and self.visible) {
+                     display_link.start() catch {};
+                 } else {
+@@ -1052,4 +1058,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         /// Must be called on the render thread.
+         pub fn setVisible(self: *Self, visible: bool) void {
++            self.visible = visible;
++            if (!visible) {
++                self.draw_mutex.lock();
++                defer self.draw_mutex.unlock();
++                self.needs_refresh = true;
++                if (@hasDecl(GraphicsAPI, "invalidatePresentations"))
++                    self.api.invalidatePresentations();
++            }
++
+             // If we're not visible, then we want to stop the display link
+             // because it is a waste of resources and we can move to pure
+@@ -1065,4 +1080,32 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         }
+
++        /// Never wait on Metal or the main queue here. Completion posts
++        /// its permit only after the last access to the target. Roll back
++        /// even a partial acquisition before letting a draw through.
++        pub fn trimTargets(self: *Self) bool {
++            self.draw_mutex.lock();
++            defer self.draw_mutex.unlock();
++            const chain = &self.swap_chain;
++            if (self.visible or chain.defunct) return true;
++
++            var held: usize = 0;
++            defer {
++                for (0..held) |_| chain.frame_sema.post();
++            }
++            while (held < SwapChain.buf_count) : (held += 1) {
++                chain.frame_sema.timedWait(0) catch return false;
++            }
++
++            // Return to the same tiny targets used at initialization.
++            // drawFrame resizes each from live layer bounds and scale.
++            self.api.drawFrameStart();
++            defer self.api.drawFrameEnd();
++            for (&chain.frames) |*frame| {
++                if (frame.target.width == 1 and frame.target.height == 1) continue;
++                frame.resize(self.api, 1, 1) catch return false;
++            }
++            return true;
++        }
++
+         /// Set the new font grid.
+         ///
+@@ -1120,4 +1163,29 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+         }
+
++        /// Keep terminal-side effects of updateFrame without copying,
++        /// shaping or uploading cells. Leave render dirtiness unconsumed.
++        pub fn updateHidden(self: *Self, state: *renderer.State) void {
++            state.mutex.lock();
++            defer state.mutex.unlock();
++            if (state.terminal.modes.get(.synchronized_output)) return;
++            self.followOutput(state);
++            if (state.terminal_changed) {
++                state.terminal_changed = false;
++                state.terminal.flags.search_viewport_dirty = true;
++            }
++        }
++
++        /// Caller holds state.mutex. A new bottom-right pin means output
++        /// moved the screen, even when no frame is being prepared.
++        fn followOutput(self: *Self, state: *renderer.State) void {
++            if (!self.config.scroll_to_bottom_on_output) return;
++            const br = state.terminal.screens.active.pages.getBottomRight(.screen) orelse return;
++            if (self.last_bottom_node == @intFromPtr(br.node) and
++                self.last_bottom_y == br.y) return;
++            self.last_bottom_node = @intFromPtr(br.node);
++            self.last_bottom_y = br.y;
++            state.terminal.scrollViewport(.bottom);
++        }
++
+         /// Update the frame data.
+         pub fn updateFrame(
+@@ -1180,23 +1248,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                 }
+
+-                // If scroll-to-bottom on output is enabled, check if the final line
+-                // changed by comparing the bottom-right pin. If the node pointer or
+-                // y offset changed, new content was added to the screen.
+-                // Update this BEFORE we update our render state so we can
+-                // draw the new scrolled data immediately.
+-                if (self.config.scroll_to_bottom_on_output) scroll: {
+-                    const br = state.terminal.screens.active.pages.getBottomRight(.screen) orelse break :scroll;
+-
+-                    // If the pin hasn't changed, then don't scroll.
+-                    if (self.last_bottom_node == @intFromPtr(br.node) and
+-                        self.last_bottom_y == br.y) break :scroll;
+-
+-                    // Update tracked pin state for next frame
+-                    self.last_bottom_node = @intFromPtr(br.node);
+-                    self.last_bottom_y = br.y;
+-
+-                    // Scroll
+-                    state.terminal.scrollViewport(.bottom);
+-                }
++                self.followOutput(state);
++                // Force RenderState.update to recopy every row, including
++                // when page addresses have been recycled while hidden.
++                if (self.needs_refresh) state.terminal.flags.dirty.clear = true;
+
+                 // Update our terminal state
+@@ -1376,4 +1429,5 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                     comptime assert(@TypeOf(err) == error{OutOfMemory});
+                     log.warn("error rebuilding GPU cells err={}", .{err});
++                    if (self.needs_refresh) return;
+                 };
+
+@@ -1417,4 +1471,5 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                 // Update custom shader uniforms that depend on terminal state.
+                 self.updateCustomShaderUniformsFromState();
++                self.needs_refresh = false;
+             }
+
+@@ -1447,4 +1502,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+             defer self.draw_mutex.unlock();
+
++            // Also covers direct AppKit draws during resize and the gap
++            // between setVisible(true) and a complete, unsynchronized frame.
++            if (self.needs_refresh) return;
++
+             // After the graphics API is complete (so we defer) we want to
+             // update our scrollbar state.
+@@ -1731,9 +1790,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
+                 self.health.store(health, .seq_cst);
+
+-                // Our health value changed, so we notify the surface so that it
+-                // can do something about it.
++                // The main thread can be joining us with a full mailbox.
++                // Never block GPU completion on this advisory notification.
+                 _ = self.surface_mailbox.push(.{
+                     .renderer_health = health,
+-                }, .{ .forever = {} });
++                }, .instant);
+             }
+
+diff --git a/src/renderer/metal/IOSurfaceLayer.zig b/src/renderer/metal/IOSurfaceLayer.zig
+index 34fbfbe..633d8e3 100644
+--- a/src/renderer/metal/IOSurfaceLayer.zig
++++ b/src/renderer/metal/IOSurfaceLayer.zig
+@@ -47,5 +47,5 @@ pub fn release(self: *IOSurfaceLayer) void {
+ ///
+ /// Makes sure to do so on the main thread to avoid visual artifacts.
+-pub inline fn setSurface(self: *IOSurfaceLayer, surface: *IOSurface) !void {
++pub inline fn setSurface(self: *IOSurfaceLayer, surface: *IOSurface, generation: usize) !void {
+     // We retain the surface to make sure it's not GC'd
+     // before we can set it as the contents of the layer.
+@@ -60,4 +60,5 @@ pub inline fn setSurface(self: *IOSurfaceLayer, surface: *IOSurface) !void {
+         .layer = self.layer.value,
+         .surface = surface,
++        .generation = generation,
+     }, &setSurfaceCallback);
+
+@@ -88,4 +89,5 @@ const SetSurfaceBlock = objc.Block(struct {
+     layer: objc.c.id,
+     surface: *IOSurface,
++    generation: usize,
+ }, .{}, void);
+
+@@ -99,4 +101,9 @@ fn setSurfaceCallback(
+     defer surface.release();
+
++    // Main-queue presentations can outlive Metal.deinit and the host's
++    // final contents = nil. Never put a frame back on a retired layer.
++    const ctx = layer.getInstanceVariable("display_ctx").value orelse return;
++    if (!@import("../Metal.zig").isCurrent(@ptrCast(ctx), block.generation)) return;
++
+     // We check to see if the surface is the appropriate size for
+     // the layer, if it's not then we discard it. This is because
+diff --git a/src/renderer/metal/Target.zig b/src/renderer/metal/Target.zig
+index f20bb0b..dded5c3 100644
+--- a/src/renderer/metal/Target.zig
++++ b/src/renderer/metal/Target.zig
+@@ -37,4 +37,7 @@ surface: *IOSurface,
+ texture: objc.Object,
+
++/// Captured when encoding, before the asynchronous GPU completion.
++generation: usize = 0,
++
+ /// Current width of this target.
+ width: usize,
+@@ -60,4 +63,6 @@ pub fn init(opts: Options) !Self {
+     });
+
++    errdefer surface.release();
++
+     // Create our descriptor
+     const desc = init: {
+@@ -104,5 +109,7 @@ pub fn init(opts: Options) !Self {
+
+ pub fn deinit(self: *Self) void {
+-    self.surface.deinit();
++    // IOSurface.deinit marks even retained pixels purgeable-empty.
++    // The layer still needs its last frame until a new one replaces it.
++    self.surface.release();
+     self.texture.release();
+ }
+diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
+index dcd0d8c..43bbf6a 100644
+--- a/src/termio/Termio.zig
++++ b/src/termio/Termio.zig
+@@ -492,4 +492,5 @@ pub fn resize(
+         defer self.renderer_state.mutex.unlock();
+
++        self.renderer_state.terminal_changed = true;
+         // Update the size of our terminal state
+         try self.terminal.resize(
+@@ -586,4 +587,5 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
+         defer self.renderer_state.mutex.unlock();
+
++        self.renderer_state.terminal_changed = true;
+         // If we're on the alternate screen, we do not clear. Since this is an
+         // emulator-level screen clear, this messes up the running programs
+@@ -686,4 +688,5 @@ pub fn processOutput(self: *Termio, buf: []const u8) void {
+ /// Process output from readdata but the lock is already held.
+ fn processOutputLocked(self: *Termio, buf: []const u8) void {
++    self.renderer_state.terminal_changed = true;
+     // Schedule a render. We can call this first because we have the lock.
+     self.terminal_stream.handler.queueRender() catch unreachable;
