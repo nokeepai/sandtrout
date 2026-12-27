@@ -241,8 +241,15 @@ final class TerminalSession: ObservableObject, Identifiable {
         self.isSumi = spec.sumi == true
         self.isChromeHelper = spec.chromeHelperFor != nil
         self.spec = spec
-        self.surface = TerminalSessionFactory.makeSurface(spec: spec)
+        // Restored asleep: no terminal until something needs one.
+        let sleeper = TerminalSession.startsWithoutTerminal(spec) ? SleeperSurface(frame: SleeperSurface.startFrame) : nil
+        self.surface = (sleeper as (any SessionSurface)?) ?? TerminalSessionFactory.makeSurface(spec: spec)
         self.surface.events = self
+        sleeper?.open = { [weak self] in
+            guard let self else { return nil }
+            self.ensureTerminal()
+            return self.hasTerminal ? self.surface : nil
+        }
         guardTyping()
         self.summary = spec.summary.flatMap { $0.hasPrefix("~") || $0.count < 3 ? nil : $0 }
         if !spec.kind.isAgent { state = .running }
@@ -251,13 +258,40 @@ final class TerminalSession: ObservableObject, Identifiable {
             self.spec.agentSessionId = UUID().uuidString.lowercased()
         }
         if spec.asleep == true, spec.kind.isAgent {
-            // Restored asleep: a plain shell until something wakes it.
+            // Restored asleep: at most a plain shell until something wakes it.
             isAsleep = true
             state = .idle
         } else {
             scheduleInitialInput(resume: resume, task: task)
         }
         bindBrowser()
+    }
+
+    /// A cloud agent's pane is what reaches its box, and Sumi has a panel of its own.
+    private static func startsWithoutTerminal(_ spec: LaunchSpec) -> Bool {
+        spec.asleep == true && spec.kind.isAgent && !spec.isCloud && spec.sumi != true
+    }
+
+    /// False for an agent restored asleep that nothing has needed a terminal of yet.
+    var hasTerminal: Bool { !(surface is SleeperSurface) }
+
+    /// Gives an agent restored asleep its terminal, in the stand-in's place, size and focus.
+    /// Does nothing when it has one.
+    func ensureTerminal() {
+        // Closed since, it must not start a shell; mid-move, `restart` makes the terminal.
+        guard let sleeper = surface as? SleeperSurface, sleeper.open != nil, !isMoving else { return }
+        sleeper.destroy()
+        sleeper.events = nil
+        let window = sleeper.window
+        let hadFocus = window?.firstResponder === sleeper
+        let terminal = TerminalSessionFactory.makeSurface(spec: spec)
+        if sleeper.frame.width > 0, sleeper.frame.height > 0 { terminal.frame = sleeper.frame }
+        terminal.events = self
+        surface = terminal
+        // Not `sessionSurfaceReplaced`: that arranges the tiles again and moves the keyboard.
+        if spec.isSubagent { parkHelperSurface() } else { store?.onSurfaceChange?(self) }
+        sleeper.removeFromSuperview()
+        if hadFocus { window?.makeFirstResponder(terminal) }
     }
 
     /// A cloud pane takes typing from Tako only while mosh or ssh holds it: at any other moment
@@ -344,6 +378,7 @@ final class TerminalSession: ObservableObject, Identifiable {
         isMoving = true
         // The terminal is about to lose its shell; that must not close the session.
         surface.events = nil
+        guard hasTerminal else { return DispatchQueue.global(qos: .userInitiated).async(execute: body) }
         ProcessInspector.shared.takeProcesses(ofSession: id.uuidString) { processes in
             DispatchQueue.global(qos: .userInitiated).async {
                 SessionReaper.stopAndWait(processes, grace: 4)
@@ -423,6 +458,7 @@ final class TerminalSession: ObservableObject, Identifiable {
 
     /// Resumes the conversation in the same shell, which is back at its prompt.
     func wakeUp() {
+        ensureTerminal()
         // Woken while the CLI is still quitting (a key right after the exit command): the resume
         // waits until it has, so it is never typed into the live CLI.
         let quitting = isAsleep && !sleepExitSeen && !shellAtPrompt
@@ -599,7 +635,11 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// hang up with it (nohup, setsid, daemons).
     /// `whenGone` runs, on another queue, once everything that ran in it has ended.
     private func destroySurface(whenGone: (@Sendable () -> Void)? = nil) {
-        if kind != .browser {
+        if !hasTerminal {
+            // Nothing ran in it. Looked for all the same, another terminal closing just then
+            // could be taken for this one's.
+            whenGone?()
+        } else if kind != .browser {
             ProcessInspector.shared.takeProcesses(ofSession: id.uuidString) { processes in
                 SessionReaper.stop(processes)
                 if let whenGone { SessionReaper.whenGone(processes, whenGone) }
