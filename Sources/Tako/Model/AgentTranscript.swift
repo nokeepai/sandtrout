@@ -1,5 +1,22 @@
 import Foundation
 
+/// Where an agent's conversation is kept: all a read needs from its session, so the transcript can
+/// be found and parsed without it.
+struct ConversationSource: Sendable {
+    let kind: SessionKind
+    let id: String
+    let cwds: [String]
+    let root: URL
+
+    /// The end of the conversation, when `screen` leaves room for it in `lines`; empty otherwise.
+    /// Lists folders and parses up to 512 KiB, so run it off the main thread.
+    func conversation(beside screen: String, lines: Int) -> [String] {
+        let shown = screen.split(separator: "\n", omittingEmptySubsequences: false).count
+        guard lines > shown + 1 else { return [] }
+        return AgentTranscript.conversation(kind: kind, id: id, cwds: cwds, root: root)
+    }
+}
+
 /// An agent's conversation as plain text, from the CLI's own transcript. Fullscreen TUIs keep
 /// only one screen in the terminal, so reads that ask for more reach back through this.
 /// Both formats are internal to the CLIs: unknown or unparseable lines are skipped.

@@ -123,6 +123,7 @@ final class AgentToolsTests: XCTestCase {
         XCTAssertTrue(replies.texts.isEmpty, "the ready line was there before the wait")
         output += "\nGET / 200\nTypeError: boom\n\n"
         store.pollOutputWaits()
+        XCTAssertTrue(replies.wait(for: 1))
         XCTAssertEqual(replies.texts, ["@api printed: TypeError: boom"])
         XCTAssertNil(store.agentTools.outputPoll, "the poll stops with the last output wait")
     }
@@ -492,6 +493,8 @@ final class AgentToolsTests: XCTestCase {
     private func response(_ store: SessionStore, _ caller: TerminalSession, _ request: ControlRequest) -> ControlResponse {
         let replies = Replies()
         handler(store, caller).handle(request, reply: replies.add)
+        // Some answers are put together off the main thread.
+        _ = replies.wait(for: 1)
         return replies.all.first ?? .failure("no reply")
     }
 
@@ -502,10 +505,9 @@ final class AgentToolsTests: XCTestCase {
 }
 
 /// Replies a handler sent, in order.
-private final class Replies: @unchecked Sendable {
-    private(set) var all: [ControlResponse] = []
+private typealias Replies = ReplyBox
+
+private extension ReplyBox {
     var texts: [String] { all.compactMap(\.text) }
     var errors: [String] { all.compactMap(\.error) }
-
-    func add(_ response: ControlResponse) { all.append(response) }
 }

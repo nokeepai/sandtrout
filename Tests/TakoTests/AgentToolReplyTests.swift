@@ -60,8 +60,54 @@ final class AgentToolReplyTests: XCTestCase {
         fixture.handler.handle(request, reply: replies.add)
         output += "\n" + String(repeating: "a", count: 60) + "!"
         fixture.store.pollOutputWaits()
+        XCTAssertTrue(replies.wait(for: 1))
         XCTAssertEqual(replies.all.first?.error, PatternTooSlow.advice)
         XCTAssertTrue(fixture.store.agentTools.waits.isEmpty)
+    }
+
+    /// A store with several waits on @api's output, and how often that was read.
+    private func outputWaits(_ patterns: [String], _ replies: ReplyBox) -> (fixture: AgentToolFixture, print: (String) -> Void, reads: () -> Int) {
+        let fixture = AgentToolFixture()
+        var output = "boot", reads = 0
+        fixture.store.agentTools.outputReader = { _, _ in
+            reads += 1
+            return output
+        }
+        for pattern in patterns {
+            var request = ControlRequest(cmd: .wait)
+            request.target = "api"
+            request.pattern = pattern
+            fixture.handler.handle(request, reply: replies.add)
+        }
+        return (fixture, { output += "\n" + $0 }, { reads })
+    }
+
+    func testWaitsOnOneTerminalShareARead() {
+        let replies = ReplyBox()
+        let (fixture, print, reads) = outputWaits(["ready", "listening", "never"], replies)
+        let before = reads()
+        print("ready, listening on :3000")
+        fixture.store.pollOutputWaits()
+        XCTAssertEqual(reads() - before, 1)
+        XCTAssertTrue(replies.all.isEmpty, "matched off the main thread, so not yet")
+        XCTAssertTrue(replies.wait(for: 2))
+        XCTAssertEqual(replies.all.map(\.text), Array(repeating: "@api printed: ready, listening on :3000", count: 2))
+        XCTAssertEqual(fixture.store.agentTools.waits.count, 1)
+    }
+
+    /// A terminal closes in the same turn its shell exits in.
+    func testTheLastOutputStillAnswersWhenTheTerminalClosesAtOnce() {
+        let replies = ReplyBox()
+        let (fixture, print, _) = outputWaits(["listen", "never"], replies)
+        print("Error: listen EADDRINUSE")
+        fixture.api.apply(.processStarted, source: "test", force: .exited(1))
+        fixture.store.agentToolsSessionClosed(fixture.api)
+        XCTAssertTrue(replies.wait(for: 2))
+        XCTAssertEqual(Set(replies.all.compactMap(\.text)),
+                       ["@api printed: Error: listen EADDRINUSE", "@api exited (exit 1) without printing a match"])
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(replies.all.count, 2, "one reply each")
+        XCTAssertNil(fixture.store.agentTools.outputPoll)
     }
 
     func testABrokenPatternSaysItWasTakenAsText() {
@@ -104,6 +150,31 @@ final class AgentToolReplyTests: XCTestCase {
         fixture.api.apply(.processStarted, source: "test", force: .working)
         XCTAssertTrue(read("api")?.error?.contains("still working. wait_for it") == true)
         XCTAssertTrue(read("web")?.error?.contains("only agents have a last reply") == true)
+    }
+
+    func testATranscriptIsReadOffTheMainThreadAndAnsweredOnceThoughTheTerminalCloses() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("tako-read-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let id = UUID().uuidString.lowercased(), folder = home.appendingPathComponent("projects/-workspace-atlas")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try #"{"type":"user","message":{"role":"user","content":"add orders"}}"#
+            .write(to: folder.appendingPathComponent(id + ".jsonl"), atomically: true, encoding: .utf8)
+        let saved = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
+        setenv("CLAUDE_CONFIG_DIR", home.path, 1)
+        defer { if let saved { setenv("CLAUDE_CONFIG_DIR", saved, 1) } else { unsetenv("CLAUDE_CONFIG_DIR") } }
+
+        let fixture = AgentToolFixture()
+        fixture.api.recordAgentSessionId(id)
+        var request = ControlRequest(cmd: .read)
+        request.target = "api"
+        request.lines = 500
+        let replies = ReplyBox()
+        fixture.handler.handle(request, reply: replies.add)
+        fixture.store.close(fixture.api)
+        XCTAssertTrue(replies.wait(for: 1))
+        XCTAssertTrue(replies.all.first?.text?.contains("› add orders") == true, "\(replies.all)")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(replies.all.count, 1)
     }
 
     func testTheScreenIsNotSentTwice() {

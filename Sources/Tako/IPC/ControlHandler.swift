@@ -221,6 +221,8 @@ struct ControlHandler {
             searchHistory(request, reply: reply)
         case .send where callerAgent != nil:
             sendFromAgent(request, reply: reply)
+        case .read:
+            read(request, reply: reply)
         case .orphans:
             orphans(request, reply: reply)
         case .wait:
@@ -294,8 +296,6 @@ struct ControlHandler {
             }
         case .send:
             return send(request)
-        case .read:
-            return read(request)
         case .focus:
             guard isUser else { return .failure("only the user can change focus") }
             guard let target = resolve(request.target) else { return notFound(request.target) }
@@ -351,7 +351,7 @@ struct ControlHandler {
         case .link:
             guard isUser else { return .failure("only the user controls Tako Link") }
             return link(request)
-        case .permission, .subscribe, .browser, .heavy, .act, .sumi, .wait, .changes, .logs, .orphans, .doctor, .quit:
+        case .read, .permission, .subscribe, .browser, .heavy, .act, .sumi, .wait, .changes, .logs, .orphans, .doctor, .quit:
             return .success()
         }
     }
@@ -1249,36 +1249,42 @@ struct ControlHandler {
 
     /// Agents can read agents and servers. Shell scrollback can hold secrets, so only the user
     /// reads shells.
-    private func read(_ request: ControlRequest) -> ControlResponse {
-        guard let target = resolve(request.target) else { return notFound(request.target) }
+    private func read(_ request: ControlRequest, reply: @escaping ControlServer.Reply) {
+        guard let target = resolve(request.target) else { return reply(notFound(request.target)) }
         if !isUser && target.kind == .shell && target.id != callerSession?.id {
-            return .failure("@\(target.label) is a shell; agents can't read shells")
+            return reply(.failure("@\(target.label) is a shell; agents can't read shells"))
         }
         if callerSumi != nil { store.sumiSaw(store.consentKeys(target)) }
-        if !isUser { return readForAgent(target, request) }
+        if !isUser { return readForAgent(target, request, reply: reply) }
         let lines = max(1, min(request.lines ?? 60, 2000))
-        // Asleep, the terminal holds a bare shell; the agent's last screen is what was asked for.
-        if let kept = target.asleepScreen {
-            let screen = kept.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines).joined(separator: "\n")
-            return .success(text: withConversation(of: target, screen: screen, lines: lines))
+        let screen = shown(target, lines: lines)
+        // Fullscreen agents hold one screenful; a read asking for more gets the conversation's
+        // tail from the transcript above the screen.
+        answerRead(conversationSource(of: target), reply: reply) { source in
+            AgentTranscript.compose(conversation: source?.conversation(beside: screen, lines: lines) ?? [], screen: screen, lines: lines)
         }
-        return .success(text: withConversation(of: target, screen: target.surface.readText(lastLines: lines), lines: lines))
     }
 
-    /// Fullscreen agents hold one screenful; a read asking for more gets the conversation's
-    /// tail from the transcript above the screen.
-    private func withConversation(of target: TerminalSession, screen: String, lines: Int) -> String {
-        AgentTranscript.compose(conversation: conversation(of: target, screen: screen, lines: lines), screen: screen, lines: lines)
+    /// The last lines a terminal shows. Asleep, it holds a bare shell; the agent's last screen is
+    /// what was asked for.
+    func shown(_ target: TerminalSession, lines: Int) -> String {
+        guard let kept = target.asleepScreen else { return target.surface.readText(lastLines: lines) }
+        return kept.split(separator: "\n", omittingEmptySubsequences: false).suffix(lines).joined(separator: "\n")
     }
 
-    /// The end of an agent's conversation, when `screen` leaves room for it; empty otherwise.
-    func conversation(of target: TerminalSession, screen: String, lines: Int) -> [String] {
-        let shown = screen.split(separator: "\n", omittingEmptySubsequences: false).count
-        guard !target.spec.isCloud, lines > shown + 1, target.kind.adapter != nil,
-              let id = target.spec.agentSessionId else { return [] }
+    /// Where an agent's transcript is to be found; nil when it has none on this Mac.
+    func conversationSource(of target: TerminalSession) -> ConversationSource? {
+        guard !target.spec.isCloud, target.kind.adapter != nil, let id = target.spec.agentSessionId else { return nil }
         let root = AccountStore.shared.given(target.spec.account, kind: target.kind).homeDirectory
-        return AgentTranscript.conversation(
-            kind: target.kind, id: id, cwds: [target.spec.workPath, expandTilde(target.spec.cwd)], root: root)
+        return ConversationSource(kind: target.kind, id: id, cwds: [target.spec.workPath, expandTilde(target.spec.cwd)], root: root)
+    }
+
+    /// Replies with `text`, made off the main thread when there is a transcript to read. It works on
+    /// copies only, so the terminal may close meanwhile and the caller still gets what it showed.
+    func answerRead(_ source: ConversationSource?, reply: @escaping ControlServer.Reply,
+                    text: @escaping @Sendable (ConversationSource?) -> String) {
+        guard let source else { return reply(.success(text: text(nil))) }
+        DispatchQueue.global(qos: .userInitiated).async { reply(.success(text: text(source))) }
     }
 
     /// Agents rename only themselves, never over a name the user chose, and never onto a label

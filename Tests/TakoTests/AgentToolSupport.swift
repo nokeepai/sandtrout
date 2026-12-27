@@ -31,8 +31,7 @@ struct AgentToolFixture {
     func reply(to request: ControlRequest, timeout: TimeInterval = 5) -> ControlResponse? {
         let box = ReplyBox()
         handler.handle(request, reply: box.add)
-        let deadline = Date().addingTimeInterval(timeout)
-        while box.all.isEmpty, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        _ = box.wait(for: 1, timeout: timeout)
         return box.all.first
     }
 }
@@ -45,6 +44,14 @@ final class ReplyBox: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return replies
+    }
+
+    /// Lets the main queue run until `count` replies are in; false when they never came.
+    @MainActor
+    func wait(for count: Int, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while all.count < count, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        return all.count >= count
     }
 
     func add(_ response: ControlResponse) {
