@@ -325,9 +325,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         for session in store.sessions {
             correctStaleWorking(session)
             // Before the queue, so a message is never typed into the trust prompt.
-            session.checkTrustPrompt()
+            let look = ScreenLook(session.surface)
+            session.checkTrustPrompt(look: look)
             session.retryPendingMessages()
-            if session.kind.isAgent { trackAgentProcess(session, snapshots[session.id.uuidString]) }
+            if session.kind.isAgent { trackAgentProcess(session, snapshots[session.id.uuidString], look: look) }
             guard let snapshot = snapshots[session.id.uuidString] else { continue }
             // A cloud agent's ports are its box's (CloudPorts); its processes here have none.
             if session.spec.cloud != true, session.ports != snapshot.ports { session.ports = snapshot.ports }
@@ -418,7 +419,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// Agents run inside a shell, so "the agent quit" shows up as its process disappearing while
     /// the shell stays. Hooks report this for Claude; this covers Codex and crashes.
-    private func trackAgentProcess(_ session: TerminalSession, _ snapshot: ProcessSnapshot?) {
+    private func trackAgentProcess(_ session: TerminalSession, _ snapshot: ProcessSnapshot?, look: ScreenLook? = nil) {
         guard let adapter = session.kind.adapter else { return }
         // Cloud seam: the CLI runs on the box; its tmux session there (polled) stands in for it.
         let cloud = CloudSessions.active?.isCloud(session.id) == true
@@ -444,7 +445,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             // or already at work on the task it was started with.
             // Its app-server runs before the TUI draws, so a live process alone isn't ready: wait
             // for the prompt, with no menu (trust, update, sign-in) over it.
-            if !adapter.reportsStart || cloud, session.state == .starting, session.showsAgentPrompt {
+            if !adapter.reportsStart || cloud, session.state == .starting,
+               session.showsAgentPrompt(on: look ?? ScreenLook(session.surface)) {
                 session.apply(.processStarted, source: "process", force: session.stateOnceUp)
             }
         } else if session.agentProcessSeen || Date().timeIntervalSince(session.createdAt) > 20 {

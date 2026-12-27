@@ -352,6 +352,20 @@ final class RestoreTests: XCTestCase {
         XCTAssertFalse(watch.isRunning, "nothing is starting")
     }
 
+    func testAStartingAgentsScreenIsReadOncePerLook() {
+        let surface = FakeSurface()
+        surface.screen = "› Write tests for @filename"
+        TerminalSessionFactory.surfaceOverride = { _ in surface }
+        defer { TerminalSessionFactory.surfaceOverride = nil }
+        let codex = TerminalSession(spec: spec("a", .codex), resume: false)
+        var asked = 0
+        let watch = StartupWatch(sessions: { [codex] }, processes: { _ in asked += 1 }, found: { _, _ in })
+        let before = surface.looks
+        watch.check()
+        XCTAssertEqual(asked, 1, "its prompt is drawn")
+        XCTAssertEqual(surface.looks - before, 1)
+    }
+
     // MARK: - Another Tako, and quitting
 
     func testASocketThatNeverAnswersIsNotTakenOver() throws {

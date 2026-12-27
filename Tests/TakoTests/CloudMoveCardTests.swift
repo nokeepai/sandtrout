@@ -354,6 +354,44 @@ final class CloudMoveCardTests: XCTestCase {
         XCTAssertNil(store.sumiBrain.userWords.last, "words count for one Return")
     }
 
+    private func press(_ character: String, in session: TerminalSession) throws {
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                                   characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: 0))
+        _ = session.surfaceInterceptsKey(event)
+        put(character, in: session)
+    }
+
+    /// Reading the screen at every key made typing to Sumi slow.
+    func testSumisScreenIsReadOnlyWhenAMenuCanBeUp() throws {
+        let (store, sumi, surface) = makeSumi()
+        var before = surface.looks
+        for character in ["y", "e", "s"] { try press(character, in: sumi) }
+        XCTAssertEqual(surface.looks - before, 1, "one look serves the letters that follow it")
+        sumi.surface.sendText("yes")
+        before = surface.looks
+        XCTAssertFalse(try sumi.surfaceInterceptsKey(XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))))
+        XCTAssertEqual(surface.looks - before, 1, "Return always looks first")
+        sumi.surfaceUserSubmitted()
+        XCTAssertNotNil(store.sumiBrain.userWords.last)
+
+        // Mid-turn a question can come up at any moment.
+        sumi.apply(.processStarted, source: "test", force: .working)
+        before = surface.looks
+        for character in ["n", "o"] { try press(character, in: sumi) }
+        XCTAssertEqual(surface.looks - before, 2)
+    }
+
+    func testANumberTypedAtAMenuIsNoWordOfTheUsersWhenLookedAtBeforeTheKey() throws {
+        let (store, sumi, surface) = makeSumi()
+        surface.screen = "Pick one\n❯ 1. Yes\n  2. No"
+        try press("1", in: sumi)
+        surface.screen = "────\n❯ yes, push it\n────"
+        sumi.surfaceUserSubmitted()
+        XCTAssertNil(store.sumiBrain.userWords.last)
+    }
+
     private func put(_ text: String, in session: TerminalSession) {
         session.surfaceUserPut(.put(text))
         session.surfaceUserEdited(clearsDraft: false)

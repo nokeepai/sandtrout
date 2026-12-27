@@ -11,12 +11,17 @@ final class FakeSurface: NSView, SessionSurface {
     private(set) var typed: [String] = []
     private(set) var returns = 0
     var unsent = ""
+    /// How often the screen was read.
+    private(set) var looks = 0
 
     func destroy() {}
     func sendText(_ text: String) { typed.append(text); unsent += text }
     func sendReturn() { returns += 1; unsent = "" }
     func pressKey(named raw: String) -> Bool { true }
-    func readViewport() -> String { screen ?? "────\n❯ \(unsent)\n────" }
+    func readViewport() -> String {
+        looks += 1
+        return screen ?? "────\n❯ \(unsent)\n────"
+    }
     func readText(lastLines lines: Int) -> String { readViewport() }
     func performBinding(_ action: String) {}
     func setOccluded(_ occluded: Bool) {}

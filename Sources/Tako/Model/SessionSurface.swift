@@ -17,3 +17,15 @@ protocol SessionSurface: NSView {
 }
 
 extension TerminalSurfaceView: SessionSurface {}
+
+/// What is on screen for one check: read when first asked for, then shared by the checks made in
+/// that same turn. Never kept longer, since the screen moves on.
+@MainActor
+final class ScreenLook {
+    private let surface: any SessionSurface
+    private(set) lazy var text = surface.readViewport()
+
+    init(_ surface: any SessionSurface) {
+        self.surface = surface
+    }
+}
