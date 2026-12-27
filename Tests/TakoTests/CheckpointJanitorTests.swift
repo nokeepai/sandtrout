@@ -69,6 +69,43 @@ final class CheckpointJanitorTests: XCTestCase {
         XCTAssertEqual(Checkpoints.turns(at: root, session: "open").count, 1, "open or asleep, however long it has been quiet")
     }
 
+    func testFilesSnapshotsLeaveInGitDirsAreSwept() throws {
+        let root = try makeRepository()
+        let tree = root + "-tree"
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: tree) }
+        XCTAssertNotNil(Git.run(["worktree", "add", "-q", "-b", "side", tree], at: root))
+        let folders = [root + "/.git/", root + "/.git/worktrees/" + (tree as NSString).lastPathComponent + "/"]
+        let crashed = Checkpoints.temporaryIndex + "crashed", learned = UntrackedCache.fileName
+        func put() throws {
+            for folder in folders {
+                for name in [crashed, learned] { try Data("x".utf8).write(to: URL(fileURLWithPath: folder + name)) }
+                // As a copy of the user's index: old, though it was made just now.
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: folder + crashed)
+            }
+        }
+        func left() -> [String] {
+            folders.flatMap { folder in [crashed, learned].filter { FileManager.default.fileExists(atPath: folder + $0) } }
+        }
+        func collect(after: TimeInterval) {
+            CheckpointJanitor.collect(roots: [root], keep: ["open"], now: now.addingTimeInterval(after)) { _, _ in }
+        }
+        Checkpoints.capture(at: root, session: "open", turn: 1, phase: .start, prompt: "task")
+        try put()
+        collect(after: 60)
+        XCTAssertEqual(left(), [crashed, learned, crashed, learned], "a snapshot may be running")
+        collect(after: 25 * 3600)
+        XCTAssertEqual(left(), [learned, learned])
+        collect(after: week + 60)
+        XCTAssertEqual(left(), [])
+
+        // Nobody has checkpoints here any more.
+        try put()
+        Checkpoints.prune(at: root, session: "open")
+        collect(after: 60)
+        XCTAssertEqual(left(), [crashed, crashed])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/.git/index"))
+    }
+
     func testTheOldestClosedAgentsGoFirstWhenTheyHoldTooMuch() throws {
         let root = try makeRepository()
         let file = URL(fileURLWithPath: root).appendingPathComponent("noise.bin")
