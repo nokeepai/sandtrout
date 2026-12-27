@@ -575,6 +575,8 @@ final class SessionStore: ObservableObject {
         forgetOverlaps(with: session)
         agentToolsSessionClosed(session)
         startupHealth.forget(session.id)
+        notifier.sessionClosed(session)
+        sumiBrain.longWaitsTold[session.id] = nil
         // Reopened, it comes back under the same id: nothing said about it before holds then.
         sumiConsent.forget(prefix: "\(session.id)|")
         sumiHeard[session.id] = nil

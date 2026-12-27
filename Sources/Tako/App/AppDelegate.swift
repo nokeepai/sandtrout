@@ -350,6 +350,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             if !session.kind.isAgent, session.state == .starting { session.apply(.processStarted, source: "process") }
         }
+        if lastRegistryStatus.count > store.sessions.count {
+            let open = Set(store.sessions.map(\.id))
+            lastRegistryStatus = lastRegistryStatus.filter { open.contains($0.key) }
+        }
         inspectorPace?.refresh()
     }
 

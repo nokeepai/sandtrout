@@ -123,6 +123,8 @@ final class AttentionNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// The session's user turn began: it may tell the user each kind once more.
     func turnStarted(_ session: TerminalSession) { gate.turnStarted(session.id) }
 
+    func sessionClosed(_ session: TerminalSession) { gate.forget(session.id) }
+
     /// The counts so far, starting new ones.
     func takeCounts() -> (sent: Int, suppressed: Int) {
         defer { counts = (0, 0) }

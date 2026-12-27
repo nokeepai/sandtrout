@@ -187,5 +187,8 @@ final class WorktreeFactoryTests: XCTestCase {
         XCTAssertTrue(notes.shouldTell(a, b, files: ["x.swift", "y.swift"]))
         XCTAssertFalse(notes.shouldTell(a, b, files: ["y.swift"]))
         XCTAssertTrue(notes.shouldTell(a, "/c", files: ["x.swift"]))
+        notes.forget(b)
+        XCTAssertTrue(notes.shouldTell(a, b, files: ["x.swift"]), "nobody was left there to remember it")
+        XCTAssertFalse(notes.shouldTell(a, "/c", files: ["x.swift"]), "other pairs keep theirs")
     }
 }

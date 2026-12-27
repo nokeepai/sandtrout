@@ -81,4 +81,9 @@ struct OverlapNotes {
         told[pair, default: []].formUnion(fresh)
         return true
     }
+
+    /// Nobody works in `workspace` any more.
+    mutating func forget(_ workspace: String) {
+        told = told.filter { !$0.key.contains(workspace) }
+    }
 }
