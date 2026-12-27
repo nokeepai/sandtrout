@@ -59,6 +59,50 @@ final class LayoutAndLabelTests: XCTestCase {
         }
     }
 
+    /// What reaches libghostty for sizes offered at the given times, with a timer that fires on time.
+    private func sizesSent(_ offers: [(at: TimeInterval, width: CGFloat)]) -> [(at: TimeInterval, width: CGFloat)] {
+        var gate = SurfaceSizeGate(), sent: [(at: TimeInterval, width: CGFloat)] = [], timer: TimeInterval?
+        func fire(before end: TimeInterval) {
+            guard let due = timer, due <= end else { return }
+            timer = nil
+            if let size = gate.due(at: due) { sent.append((due, size.width)) }
+        }
+        for offer in offers {
+            fire(before: offer.at)
+            switch gate.offer(NSSize(width: offer.width, height: 400), at: offer.at) {
+            case .skip: break
+            case .send:
+                timer = nil
+                sent.append(offer)
+            case .wait(let delay): if timer == nil { timer = offer.at + delay }
+            }
+        }
+        fire(before: .infinity)
+        return sent
+    }
+
+    func testAResizeSendsFewSizesAndAlwaysTheLast() throws {
+        let frames: [(at: TimeInterval, width: CGFloat)] = (0..<120).map { (at: 10 + Double($0) / 120, width: 500 + CGFloat($0)) }
+        var offers = frames
+        offers.insert((at: 0, width: 800), at: 0)
+        let sent = sizesSent(offers)
+        XCTAssertEqual(sent.last?.width, 619, "the exact final size")
+        XCTAssertLessThanOrEqual(sent.count, 17, "one every 75 ms or so, not one per frame")
+        XCTAssertGreaterThanOrEqual(sent.count, 10, "the terminal keeps up while the drag lasts")
+        XCTAssertLessThanOrEqual(try XCTUnwrap(sent.last).at, frames[119].at + SurfaceSizeGate.interval)
+    }
+
+    func testANewTerminalsSizesAndSingleChangesNeverWait() {
+        let sent = sizesSent([(0, 800), (0.004, 600), (0.02, 590), (5, 700), (9, 650)])
+        XCTAssertEqual(sent.map(\.width), [800, 600, 590, 700, 650])
+        XCTAssertEqual(sent.map(\.at), [0, 0.004, 0.02, 5, 9])
+    }
+
+    func testAResizeThatEndsWhereItBeganSendsNothingStale() {
+        // Out and back within one interval: libghostty has the size the terminal ended at.
+        XCTAssertEqual(sizesSent([(0, 800), (5, 700), (5.01, 720), (5.02, 700)]).map(\.width), [800, 700])
+    }
+
     @MainActor
     func testStatusRefreshPreservesTextFieldFocus() {
         let session = TerminalSession(spec: LaunchSpec(label: "focus-test", kind: .shell, cwd: "/tmp"), resume: false)
