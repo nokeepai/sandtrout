@@ -1594,6 +1594,57 @@ final class CloudFastTests: XCTestCase {
         XCTAssertEqual(trail.all.dropFirst(3), ["light"])
     }
 
+    /// A box back from a long stop has its clone and nothing in memory: it fetches while this Mac still
+    /// looks, and the light script, which can't succeed there, isn't tried first.
+    func testABoxWithoutItsMemoryGetsItsOwnPartBesideThisMacs() async throws {
+        let trail = Trail(), fetched = Door()
+        provider.onRun = { script, _, _ in
+            trail.add(Self.isBoxOnly(script) ? "box" : Self.isFull(script) ? "full" : "light")
+            if Self.isBoxOnly(script) { await fetched.open() }
+            return Self.result("box-ready\ncreated\n")
+        }
+        let boxes = manager()
+        let start = BoxStart(boxes: boxes, provider: provider, gate: SetupGate(), pause: { _ in })
+        let id = try await start.run(request(1)).endpoint.boxID
+        try await boxes.stop(project("web"))
+        clock.advance(minutes: 60)
+        let before = trail.all.count, asked = provider.count("run ")
+        var one = request(2)
+        one.carry = { _ in
+            // Were the fetch started after this Mac's part, this would wait forever.
+            await fetched.pass()
+            trail.add("looked")
+            return [:]
+        }
+        let ready = try await start.run(one)
+        XCTAssertEqual(ready.kind, .resumed)
+        XCTAssertEqual(Array(trail.all.dropFirst(before)), ["box", "looked", "light"])
+        XCTAssertEqual(provider.count("run ") - asked, 2, "one request each")
+        let cold = await boxes.coldStarts(of: id)
+        XCTAssertEqual(cold, 1)
+        // It has all of that now.
+        _ = try await start.run(request(3))
+        XCTAssertEqual(trail.all.last, "light")
+        XCTAssertEqual(trail.all.count, before + 4)
+    }
+
+    /// boat keeps the machine for some minutes: then the agent may still run there.
+    func testABoxStoppedAMomentAgoIsAskedFirst() async throws {
+        let trail = Trail()
+        provider.onRun = { script, _, _ in
+            trail.add(Self.isBoxOnly(script) ? "box" : Self.isFull(script) ? "full" : "light")
+            return Self.result("box-ready\ncreated\n")
+        }
+        let boxes = manager()
+        let start = BoxStart(boxes: boxes, provider: provider, gate: SetupGate(), pause: { _ in })
+        _ = try await start.run(request(1))
+        try await boxes.stop(project("web"))
+        clock.advance(minutes: 5)
+        let before = trail.all.count
+        _ = try await start.run(request(1))
+        XCTAssertEqual(Array(trail.all.dropFirst(before)), ["light"])
+    }
+
     func testAFailedCloneEndsTheStartWithoutWaitingForThisMac() async throws {
         let never = Door(), trail = Trail()
         provider.onRun = { script, _, _ in

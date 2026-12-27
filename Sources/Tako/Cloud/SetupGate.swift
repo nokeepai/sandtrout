@@ -35,6 +35,9 @@ actor SetupGate {
         return try await lead(box, stamp, full)
     }
 
+    /// Whether a setup under that stamp has been seen to be done.
+    func isReady(box: String, stamp: String) -> Bool { leading[box] == nil && ready[box] == stamp }
+
     /// The box's own part, while the agents' are still being got ready: the first to come does it, the
     /// others wait for it. Nil for those, and for a box that has it.
     func ahead(box: String, stamp: String, _ work: @escaping Work) async throws -> BoxCommandResult? {

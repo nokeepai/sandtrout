@@ -164,6 +164,9 @@ actor BoxManager {
     static let limitMargin: TimeInterval = 60
     /// How long a box that answered over its link counts as up without asking boat: two polls.
     static let seenUpFor: TimeInterval = 30
+    /// boat keeps a stopped box's machine for some minutes, and with it its memory and its agents. One
+    /// that was stopped for longer than this has only its disk.
+    static let memoryLastsAtMost: TimeInterval = 1800
 
     private let provider: BoxProvider
     private let storeURL: URL
@@ -206,6 +209,8 @@ actor BoxManager {
     private var copies: Set<String> = []
     /// What the last start of each project found, for the timings.
     private var kinds: [String: StartKind] = [:]
+    /// How often this Tako has brought each box back after its memory was gone, by box id.
+    private var coldCounts: [String: Int] = [:]
     private var stopping: [String: Task<Bool, Never>] = [:]
     /// Takes the user's sign-ins off a box; answers within seconds, whatever the box does.
     private let beforeStop: @Sendable (String) async -> Bool
@@ -418,6 +423,10 @@ actor BoxManager {
     }
 
     func startKind(_ project: CloudProject) -> StartKind { kinds[project.key] ?? .running }
+
+    /// Zero until Tako resumes the box without its memory; a new number each time it does. What a setup
+    /// left in memory under an earlier number isn't there.
+    func coldStarts(of box: String) -> Int { coldCounts[box] ?? 0 }
 
     /// The box answered over its link: it is up, whatever boat would say.
     func noteUp(_ box: String) { seenUp[box] = now() }
@@ -772,6 +781,10 @@ actor BoxManager {
         kinds[project.key] = .resumed
         forgetAddress(box.id)
         let stoppedAt = records[project.key]?.stoppedAt
+        // The later of the two, and nothing when neither is known: then the box is asked.
+        if let stopped = [stoppedAt, box.stoppedAt].compactMap({ $0 }).max(), opened.timeIntervalSince(stopped) > Self.memoryLastsAtMost {
+            coldCounts[box.id, default: 0] += 1
+        }
         records[project.key]?.stoppedAt = nil
         saveRecords()
         do {
