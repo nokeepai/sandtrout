@@ -14,8 +14,10 @@ extension TerminalSession {
     /// passes one, so restarting, waking or moving it never switches back. One launched on the
     /// CLI's default stays on that. Sumi's model is the one set for Sumi.
     var relaunchSpec: LaunchSpec {
+        var spec = self.spec
+        // Asleep only until its turn to start: a quit before that mustn't leave it asleep.
+        if startsByItself { spec.asleep = nil }
         guard kind.isAgent, !isSumi, let options = spec.options else { return spec }
-        var spec = spec
         spec.options = options.following(usage, kind: kind)
         return spec
     }
