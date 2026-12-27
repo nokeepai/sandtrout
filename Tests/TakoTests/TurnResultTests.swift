@@ -123,11 +123,14 @@ final class TurnResultTests: XCTestCase {
 
     func testAParentsOpenWaitIsTheMessage() async throws {
         let f = delegated()
+        f["child"].spec.show = .subagent
         let wait = f.wait(for: "child", as: f["parent"])
         f.hook("Stop", f["child"], ["last_assistant_message": "Added /orders"])
         try await eventually("the wait is answered") { wait.response != nil }
         XCTAssertTrue(wait.text?.contains("the task you gave me: finished.") == true, wait.text ?? "")
         XCTAssertTrue(wait.text?.contains("Added /orders") == true)
+        XCTAssertEqual(f["child"].spec.delegatedBy?.reported, true)
+        XCTAssertNil(f["child"].delegatedReport.awaitingDelivery)
         XCTAssertTrue(results(f).isEmpty, "not said twice")
     }
 
