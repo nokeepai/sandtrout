@@ -23,6 +23,8 @@ struct SessionGroup: Codable, Equatable, Identifiable {
     static let messagesKept = 200
     /// Stands for the sessions in no group where a tile arrangement is kept.
     static let none = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+    /// The same for groups and the rest together.
+    static let everyone = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     /// How agents and Sumi write to it. No label can start with "#".
     var address: String { Self.address(name) }
 
@@ -126,10 +128,15 @@ extension SessionStore {
     func groupsChanged() {
         for group in groups where group.members.isEmpty { LayoutTreeStore.forget(group: group.id) }
         groups.removeAll(where: \.members.isEmpty)
-        if openGroupID != nil, openGroup == nil { leaveGroup() }
+        let hadBeside = !besideIDs.isEmpty
+        besideIDs.removeAll { id in id != SessionGroup.none && !groups.contains { $0.id == id } }
+        if hadBeside, openGroupID == nil, besideIDs.isEmpty { restoreLayout() }
+        if openGroupID != nil, openGroup == nil {
+            if besideIDs.isEmpty || besideIDs == [SessionGroup.none] { leaveGroup() } else { show(besideIDs) }
+        }
         // What is selected left the open group: its next in front takes over.
-        if let open = openGroup, let selected, !selected.isDetached, group(of: selected)?.id != open.id {
-            if let next = cardOrder(of: open).last { select(next) } else { leaveGroup() }
+        if let open = openGroup, let selected, !selected.isDetached, !isInView(selected) {
+            if let next = cardOrder(of: open).last(where: { !$0.isDetached }) { select(next) } else { leaveGroup() }
         } else if let selected, !selected.isDetached, !isInView(selected), let own = group(of: selected) {
             // What is selected was just grouped: the canvas goes with it.
             turnTo(own)
@@ -152,8 +159,8 @@ extension SessionStore {
     }
 
     private func turnTo(_ group: SessionGroup) {
-        if openGroupID == nil { layoutBeforeGroup = layoutBeforeZoom ?? layout }
-        openGroupID = group.id
+        if openGroupID == nil, besideIDs.isEmpty { layoutBeforeGroup = layoutBeforeZoom ?? layout }
+        show([group.id])
         showsAll = false
         layoutBeforeZoom = nil
         layout = .grid
@@ -166,18 +173,86 @@ extension SessionStore {
         showsAll = true
     }
 
-    /// The canvas shows one group, the sessions in no group, or all of them.
-    func isInView(_ session: TerminalSession) -> Bool {
-        showsAll || groups.isEmpty || group(of: session)?.id == openGroupID
+    private func show(_ ids: [UUID]) {
+        openGroupID = ids.first == SessionGroup.none ? nil : ids.first
+        besideIDs = Array(ids.dropFirst())
     }
 
-    /// Whose tile arrangement the canvas uses; nil is the one with every session.
-    var canvasGroup: UUID? { showsAll || groups.isEmpty ? nil : openGroupID ?? SessionGroup.none }
+    /// Puts a group (or, with `SessionGroup.none`, the sessions in none) beside what the canvas
+    /// shows, or takes it away again. The last one stays.
+    func toggleBeside(_ id: UUID) {
+        let before = layoutBeforeGroup ?? layoutBeforeZoom ?? layout
+        var ids = showsAll ? [] : groupsInView
+        if let index = ids.firstIndex(of: id) {
+            ids.remove(at: index)
+            // Something has to stay on screen.
+            guard ids.contains(where: { id in sessions.contains { (group(of: $0)?.id ?? SessionGroup.none) == id && fitsCanvas($0) } }) else { return }
+        } else {
+            ids.append(id)
+            for session in groups.first(where: { $0.id == id }).map(members) ?? [] where session.isMinimized { session.spec.minimized = nil }
+            persist()
+        }
+        showsAll = false
+        if ids == [SessionGroup.none] {
+            leaveGroup()
+        } else {
+            show(ids)
+            layoutBeforeGroup = before
+            layoutBeforeZoom = nil
+            layout = .grid
+        }
+        if let selected, isInView(selected) { onArrangementChange?(); return }
+        let front = openGroup.flatMap { cardOrder(of: $0).last(where: fitsCanvas) }
+        if let next = front ?? sessions.last(where: { isInView($0) && fitsCanvas($0) }) {
+            select(next)
+        } else {
+            onArrangementChange?()
+        }
+    }
+
+    private func fitsCanvas(_ session: TerminalSession) -> Bool {
+        session.kind != .server && !session.isSumi && !session.spec.isSubagent && !session.isMinimized && !session.isDetached
+    }
+
+    /// The groups the canvas shows, in order; `SessionGroup.none` stands for the sessions in none.
+    var groupsInView: [UUID] {
+        showsAll ? groups.map(\.id) + [SessionGroup.none] : [openGroupID ?? SessionGroup.none] + besideIDs
+    }
+
+    func isInView(_ session: TerminalSession) -> Bool {
+        showsAll || groups.isEmpty || groupsInView.contains(group(of: session)?.id ?? SessionGroup.none)
+    }
+
+    /// Whose tile arrangement the canvas uses; nil is the one there was before any group.
+    /// Groups side by side have one of their own, whichever came first.
+    var canvasGroup: UUID? {
+        if groups.isEmpty { return nil }
+        if showsAll { return SessionGroup.everyone }
+        guard !besideIDs.isEmpty else { return openGroupID ?? SessionGroup.none }
+        var mixed = [UInt8](repeating: 0xA5, count: 16)
+        for id in groupsInView { withUnsafeBytes(of: id.uuid) { for (index, byte) in $0.enumerated() { mixed[index] ^= byte } } }
+        return NSUUID(uuidBytes: mixed) as UUID
+    }
+
+    /// The areas of a grid that shows more than one group. Empty when there is nothing to tell apart.
+    var canvasAreas: [CanvasArea] {
+        guard layout == .grid, !groups.isEmpty else { return [] }
+        let visible = visibleIDs.compactMap { id in sessions.first { $0.id == id } }
+        let areas = groupsInView.map { id in
+            CanvasArea(id: id, title: groups.first { $0.id == id }?.name ?? "Independent",
+                       tiles: visible.filter { (group(of: $0)?.id ?? SessionGroup.none) == id }.map(\.id))
+        }.filter { !$0.tiles.isEmpty }
+        return areas.count > 1 ? areas : []
+    }
 
     /// Back to the sessions in no group, in the layout there was before.
     func leaveGroup() {
-        guard openGroupID != nil else { return }
-        openGroupID = nil
+        guard openGroupID != nil || !besideIDs.isEmpty else { return }
+        show([SessionGroup.none])
+        restoreLayout()
+    }
+
+    private func restoreLayout() {
         if let before = layoutBeforeGroup { layout = before }
         layoutBeforeGroup = nil
         layoutBeforeZoom = nil
@@ -345,7 +420,14 @@ extension SessionStore {
             guard let new = args["new_name"] as? String, SessionGroup.address(new).count > 1 else { return .failure(PlanError("say new_name")) }
             renameGroup(group.id, to: new)
         case "open":
+            var others: [UUID] = []
+            for name in args["beside"] as? [String] ?? [] {
+                if name == "ungrouped" { others.append(SessionGroup.none); continue }
+                guard let other = self.group(named: name) else { return .failure(PlanError("no group named \(name); nothing changed")) }
+                others.append(other.id)
+            }
             open(group)
+            for id in others where !groupsInView.contains(id) { toggleBeside(id) }
         case "ungroup":
             ungroup(group.id)
             return .success("\(group.address) taken apart; its sessions keep running")

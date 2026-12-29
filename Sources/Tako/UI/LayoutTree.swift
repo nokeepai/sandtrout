@@ -55,6 +55,13 @@ struct LayoutDivider: Equatable {
     let span: CGRect
 }
 
+/// A group's part of a grid that shows several, under a label of its own.
+struct CanvasArea: Equatable {
+    let id: UUID
+    let title: String
+    let tiles: [UUID]
+}
+
 struct LayoutTree: Equatable, Codable {
     var root: LayoutNode?
     /// True once the user resized something; the tree then stops re-evening itself.
@@ -83,6 +90,40 @@ struct LayoutTree: Equatable, Codable {
         return LayoutNode.split(.vertical, rows)
     }
 
+    /// Each area an even grid of its own, side by side or stacked, with room for its tiles. None
+    /// gets less than a third of the largest's.
+    static func balanced(areas: [[UUID]], aspect: CGFloat) -> LayoutNode? {
+        let columns = max(1, gridShape(count: areas.count, aspect: aspect).columns)
+        let least = Double(areas.map(\.count).max() ?? 0) / 3
+        func weight(_ area: [UUID]) -> Double { max(Double(area.count), least) }
+        let total = areas.map(weight).reduce(0, +)
+        let rows = stride(from: 0, to: areas.count, by: columns).compactMap { start -> (weight: Double, node: LayoutNode)? in
+            let row = areas[start..<min(start + columns, areas.count)]
+            let height = row.map(weight).reduce(0, +)
+            let cells = row.compactMap { area in
+                balanced(area, aspect: aspect * CGFloat(weight(area) / height) / CGFloat(height / total)).map { (weight: weight(area), node: $0) }
+            }
+            return LayoutNode.split(.horizontal, cells).map { (height, $0) }
+        }
+        return LayoutNode.split(.vertical, rows)
+    }
+
+    /// Makes room for a label over each area. One whose tiles no longer sit together, because the
+    /// user moved them apart, has none.
+    static func label(_ areas: [CanvasArea], in frames: [UUID: CGRect], height: CGFloat) -> (frames: [UUID: CGRect], labels: [UUID: CGRect]) {
+        var result = frames, labels: [UUID: CGRect] = [:]
+        for area in areas {
+            let own = Set(area.tiles)
+            let whole = area.tiles.compactMap { frames[$0] }.reduce(CGRect.null) { $0.union($1) }
+            guard !whole.isNull, !frames.contains(where: { !own.contains($0.key) && $0.value.intersects(whole.insetBy(dx: 1, dy: 1)) }) else { continue }
+            labels[area.id] = CGRect(x: whole.minX, y: whole.maxY - height, width: whole.width, height: height)
+            for id in area.tiles {
+                if let frame = frames[id], frame.maxY > whole.maxY - 1 { result[id]?.size.height = max(0, frame.height - height) }
+            }
+        }
+        return (result, labels)
+    }
+
     /// Picks the column count whose cells are closest to a comfortable terminal shape. Slightly
     /// wide of square: agent TUIs want height, and side-by-side reads better than stacked.
     static func gridShape(count: Int, aspect: CGFloat) -> (columns: Int, rows: Int) {
@@ -107,10 +148,11 @@ struct LayoutTree: Equatable, Codable {
     // MARK: - Reconciling with the visible set
 
     /// Brings the tree in line with the tiles that should show, in `order` for new ones.
-    mutating func reconcile(visible order: [UUID], in bounds: CGRect) {
+    /// An untouched tree keeps each of `areas` together.
+    mutating func reconcile(visible order: [UUID], areas: [[UUID]] = [], in bounds: CGRect) {
         let aspect = bounds.width / max(bounds.height, 1)
         guard customized, let current = root else {
-            root = Self.balanced(order, aspect: aspect)
+            root = areas.count > 1 ? Self.balanced(areas: areas, aspect: aspect) : Self.balanced(order, aspect: aspect)
             return
         }
         let wanted = Set(order), leaves = current.leaves
@@ -121,7 +163,9 @@ struct LayoutTree: Equatable, Codable {
         for id in leaves where !wanted.contains(id) { node = node.flatMap { Self.removing(id, from: $0) } }
         placed.formIntersection(wanted)
         for id in order where placed.insert(id).inserted {
-            node = node.map { Self.inserting(id, into: $0, bounds: bounds) } ?? .leaf(id)
+            // Among its own group's tiles, when those have an area.
+            let mates = areas.first { $0.contains(id) } ?? []
+            node = node.map { Self.inserting(id, into: $0, near: mates, bounds: bounds) } ?? .leaf(id)
         }
         root = node
         if root == nil { customized = false }
@@ -153,8 +197,10 @@ struct LayoutTree: Equatable, Codable {
     }
 
     /// Splits the largest tile in half along its longer side and puts `id` in the new half.
-    static func inserting(_ id: UUID, into node: LayoutNode, bounds: CGRect) -> LayoutNode {
-        let frames = leafFrames(node, in: bounds, gap: 0)
+    static func inserting(_ id: UUID, into node: LayoutNode, near mates: [UUID] = [], bounds: CGRect) -> LayoutNode {
+        let all = leafFrames(node, in: bounds, gap: 0)
+        let near = all.filter { mates.contains($0.key) }
+        let frames = near.isEmpty ? all : near
         guard let target = frames.max(by: { $0.value.width * $0.value.height < $1.value.width * $1.value.height }) else {
             return LayoutNode.split(.horizontal, [(1, node), (1, .leaf(id))]) ?? node
         }

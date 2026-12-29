@@ -115,6 +115,8 @@ final class SessionStore: ObservableObject {
     @Published var groups: [SessionGroup] = []
     /// The group the canvas shows; nil shows the sessions in no group. Not kept across launches.
     @Published var openGroupID: UUID?
+    /// Shown beside it: more groups, or `SessionGroup.none` for the sessions in none.
+    @Published var besideIDs: [UUID] = []
     /// The grid button was pressed: groups and the rest together, until a session is chosen in the sidebar.
     @Published var showsAll = false
     /// The layout to go back to when that group is left.
@@ -283,21 +285,28 @@ final class SessionStore: ObservableObject {
     /// Tiles in the user's order; anything they never moved keeps creation order after it.
     private func arranged(_ list: [TerminalSession]) -> [TerminalSession] {
         var rank: [UUID: Int] = [:]
-        for (index, id) in (openGroup?.members ?? tileOrder).enumerated() where rank[id] == nil { rank[id] = index }
+        for (index, id) in (groups.flatMap(\.members) + tileOrder).enumerated() where rank[id] == nil { rank[id] = index }
+        // A group's tiles stay together, in the order the groups were asked for.
+        var place: [UUID: Int] = [:]
+        for (index, id) in groupsInView.enumerated() { place[id] = index }
+        func section(_ session: TerminalSession) -> Int { groups.isEmpty ? 0 : place[group(of: session)?.id ?? SessionGroup.none] ?? Int.max }
         return list.enumerated()
-            .sorted { (rank[$0.element.id] ?? Int.max, $0.offset) < (rank[$1.element.id] ?? Int.max, $1.offset) }
+            .sorted {
+                (section($0.element), rank[$0.element.id] ?? Int.max, $0.offset) < (section($1.element), rank[$1.element.id] ?? Int.max, $1.offset)
+            }
             .map(\.element)
     }
 
     /// Records a drag: `visible` is the new on-screen order.
     func setTileOrder(_ visible: [UUID]) {
-        // In a group its own order changes, not the one every session has.
-        if let index = groups.firstIndex(where: { $0.id == openGroupID }) {
+        // Each group has an order of its own.
+        var regrouped = false
+        for index in groups.indices {
             let members = groups[index].members
-            groups[index].members = visible.filter(members.contains) + members.filter { !visible.contains($0) }
-            groupsChanged()
-            return
+            let next = visible.filter(members.contains) + members.filter { !visible.contains($0) }
+            if next != members { groups[index].members = next; regrouped = true }
         }
+        if regrouped { groupsChanged() }
         let placed = Set(visible)
         let alive = Set(knownSpecs.map(\.id))
         tileOrder = (visible + tileOrder.filter { !placed.contains($0) }).filter(alive.contains)

@@ -383,11 +383,11 @@ struct TileHeaderSnapshot: Equatable {
     let cloudMark: String?
     let cloudBadge: CloudSessionStatus?
     let moveIssue: CloudMoveIssue?
-    /// Its group's name, while the canvas shows every session.
+    /// Its group's name, while the canvas shows more than that group.
     let group: String?
 
     @MainActor init(session: TerminalSession) {
-        group = session.store.flatMap { $0.openGroupID == nil ? $0.group(of: session)?.name : nil }
+        group = session.store.flatMap { $0.groupsInView.count > 1 ? $0.group(of: session)?.name : nil }
         overlap = session.overlapBadge
         delegation = session.delegation?.help
         cloudMark = session.cloudMark

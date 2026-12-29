@@ -165,7 +165,7 @@ private struct RowPress {
     var other: (() -> Void)?
 
     @MainActor func perform() {
-        if let session { store?.choose(session) }
+        if let session { store?.choose(session, beside: NSEvent.modifierFlags.contains(.command)) }
         other?()
     }
 }

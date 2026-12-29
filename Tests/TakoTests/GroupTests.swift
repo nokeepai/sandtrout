@@ -94,7 +94,7 @@ final class GroupTests: XCTestCase {
         XCTAssertEqual(shown(), ["c", "d"])
         f.store.setLayout(.grid)
         XCTAssertEqual(shown(), ["a", "b", "c", "d"])
-        XCTAssertNil(f.store.canvasGroup)
+        XCTAssertEqual(f.store.canvasGroup, SessionGroup.everyone)
         f.store.select(f["a"])
         XCTAssertEqual(shown().count, 4, "clicking a tile in the full grid keeps the full grid")
         f.store.choose(f["c"])
@@ -152,6 +152,156 @@ final class GroupTests: XCTestCase {
         XCTAssertEqual(f.store.navigationOrder.map(\.label), ["b", "c", "a"])
         f["b"].apply(.processStarted, source: "test", force: .needsInput("Allow?"))
         XCTAssertEqual(f.store.navigationOrder.map(\.label), ["b", "c", "a"], "⌘1–9 stays put while cards move")
+    }
+
+    func testTwoGroupsShowSideBySideAndTheOthersStayAway() throws {
+        let f = fixture([("a", .idle), ("b", .idle), ("c", .idle), ("d", .idle), ("e", .idle)])
+        let one = try XCTUnwrap(f.store.createGroup("one", of: [f["a"], f["d"]]))
+        let two = try XCTUnwrap(f.store.createGroup("two", of: [f["b"], f["c"]]))
+        func shown() -> [String] { labels(f.store.visibleIDs, f) }
+        f.store.open(one)
+        XCTAssertTrue(f.store.canvasAreas.isEmpty, "one group needs no label")
+        f.store.choose(f["c"], beside: true)
+        XCTAssertEqual(shown(), ["a", "d", "b", "c"], "each group's tiles together")
+        XCTAssertEqual(f.store.canvasAreas.map(\.title), ["one", "two"])
+        let arrangement = f.store.canvasGroup
+        f.store.select(f["b"])
+        XCTAssertEqual(shown().count, 4, "choosing a tile keeps both")
+        f.store.toggleBeside(SessionGroup.none)
+        XCTAssertEqual(shown(), ["a", "d", "b", "c", "e"])
+        f.store.toggleBeside(SessionGroup.none)
+        f.store.toggleBeside(one.id)
+        XCTAssertEqual(shown(), ["b", "c"])
+        f.store.toggleBeside(two.id)
+        XCTAssertEqual(shown(), ["b", "c"], "the last one stays")
+        f.store.toggleBeside(one.id)
+        XCTAssertEqual(f.store.canvasGroup, arrangement, "the same pair keeps its arrangement")
+        XCTAssertFalse([one.id, two.id, SessionGroup.none, nil].contains(arrangement))
+        f.store.ungroup(two.id)
+        XCTAssertEqual(shown(), ["a", "d"], "one that is taken apart leaves the screen")
+        f.store.choose(f["e"])
+        XCTAssertEqual(Set(shown()), ["b", "c", "e"])
+    }
+
+    func testTheLayoutFromBeforeComesBackHoweverGroupsLeave() throws {
+        for way in 0..<4 {
+            let f = fixture()
+            f.store.setLayout(.focus)
+            f.store.select(f["c"])
+            let group = try XCTUnwrap(f.store.createGroup("one", of: [f["a"], f["b"]]))
+            XCTAssertEqual(f.store.layout, .focus)
+            f.store.toggleBeside(group.id)
+            XCTAssertEqual(f.store.layout, .grid)
+            XCTAssertEqual(f.store.visibleIDs.count, 3)
+            switch way {
+            case 0: f.store.toggleBeside(group.id)
+            case 1: f.store.ungroup(group.id)
+            case 2: f.store.open(group); f.store.choose(f["c"])
+            default: f.store.toggleBeside(SessionGroup.none); f.store.choose(f["c"])
+            }
+            XCTAssertEqual(f.store.layout, .focus, "way \(way)")
+            XCTAssertNil(f.store.layoutBeforeGroup, "way \(way)")
+            XCTAssertEqual(labels(f.store.visibleIDs, f), ["c"], "way \(way)")
+        }
+    }
+
+    func testTakingAGroupOffNeverLeavesABlankCanvasOrAHiddenSelection() throws {
+        let f = fixture()
+        let group = try XCTUnwrap(f.store.createGroup("one", of: [f["a"], f["b"]]))
+        f.store.open(group)
+        f.store.toggleBeside(SessionGroup.none)
+        f.store.close(f["c"])
+        f.store.toggleBeside(group.id)
+        XCTAssertEqual(labels(f.store.visibleIDs, f), ["a", "b"], "it is all there is to show")
+
+        let shell = TerminalSession(spec: LaunchSpec(label: "zsh", kind: .shell, cwd: "/tmp"), resume: false)
+        let agent = TerminalSession(spec: LaunchSpec(label: "x", kind: .claude, cwd: "/tmp"), resume: false)
+        let store = SessionStore(previewSessions: [shell, agent], previewLayout: .grid)
+        [shell, agent].forEach { $0.store = store }
+        let own = try XCTUnwrap(store.createGroup("own", of: [agent]))
+        store.open(own)
+        store.toggleBeside(SessionGroup.none)
+        store.toggleBeside(own.id)
+        XCTAssertEqual(store.selectedID, shell.id)
+        XCTAssertEqual(store.visibleIDs, [shell.id])
+    }
+
+    func testTakingAGroupOffLeavesDetachedWindowsAlone() throws {
+        let f = fixture([("a", .idle), ("b", .idle), ("c", .idle), ("d", .idle)])
+        let one = try XCTUnwrap(f.store.createGroup("one", of: [f["a"], f["b"]]))
+        let two = try XCTUnwrap(f.store.createGroup("two", of: [f["c"], f["d"]]))
+        f.store.open(one)
+        f.store.toggleBeside(two.id)
+        f.store.select(f["c"])
+        f["b"].isDetached = true
+        var raised = 0
+        f.store.onShowDetached = { _ in raised += 1 }
+        f.store.toggleBeside(two.id)
+        XCTAssertEqual(raised, 0)
+        XCTAssertEqual(f.store.selected?.label, "a")
+    }
+
+    func testANewSessionJoinsItsGroupsAreaAlsoAfterTheUserRearranged() {
+        let bounds = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+        let one = [UUID()], two = [UUID(), UUID(), UUID()], new = UUID()
+        var tree = LayoutTree()
+        tree.reconcile(visible: one + two, areas: [one, two], in: bounds)
+        tree.customized = true
+        tree.reconcile(visible: one + two + [new], areas: [one, two + [new]], in: bounds)
+        let areas = [CanvasArea(id: UUID(), title: "one", tiles: one), CanvasArea(id: UUID(), title: "two", tiles: two + [new])]
+        XCTAssertEqual(LayoutTree.label(areas, in: tree.frames(in: bounds), height: 24).labels.count, 2, "both areas are still whole")
+    }
+
+    func testSumisExactTilesStayWithGroupsAround() throws {
+        let f = fixture()
+        let area = TerminalAreaView(frame: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        f.store.sessions.forEach(area.mount)
+        defer { LayoutTreeStore.forget(group: SessionGroup.everyone) }
+        f.store.open(try XCTUnwrap(f.store.createGroup("one", of: [f["a"], f["b"]])))
+        f.store.onArrangeTiles = { area.setTree($0, for: .grid, group: f.store.canvasGroup) }
+        let tiles = LayoutNode.split(axis: .vertical, weights: [3, 1], children: [.leaf(f["c"].id), .leaf(f["a"].id)])
+        f.store.arrange(layout: .grid, focus: nil, tiles: tiles)
+        area.apply(mode: f.store.layout, visible: f.store.visibleIDs, focused: f.store.selectedID, group: f.store.canvasGroup, areas: f.store.canvasAreas)
+        XCTAssertEqual(LayoutTreeStore.load(LayoutTreeStore.key(.grid, group: SessionGroup.everyone))?.root, tiles)
+    }
+
+    func testTheFullGridKeepsGroupsTogether() throws {
+        let f = fixture([("a", .idle), ("b", .idle), ("c", .idle)])
+        _ = f.store.createGroup("one", of: [f["a"], f["c"]])
+        f.store.setLayout(.grid)
+        XCTAssertEqual(labels(f.store.visibleIDs, f), ["a", "c", "b"])
+        XCTAssertEqual(f.store.canvasAreas.map(\.title), ["one", "Independent"])
+        f.store.setTileOrder([f["c"].id, f["a"].id, f["b"].id])
+        XCTAssertEqual(labels(f.store.visibleIDs, f), ["c", "a", "b"], "a drag inside a group is kept")
+        XCTAssertEqual(f.store.groups.first?.members, [f["c"].id, f["a"].id])
+    }
+
+    func testSumiShowsGroupsSideBySide() throws {
+        let f = fixture()
+        _ = f.store.createGroup("one", of: [f["a"]])
+        _ = f.store.createGroup("two", of: [f["b"]])
+        _ = try f.store.groupCommand(["action": "open", "name": "one", "beside": ["#two", "ungrouped"]]).get()
+        XCTAssertEqual(f.store.canvasAreas.map(\.title), ["one", "two", "Independent"])
+        XCTAssertThrowsError(try f.store.groupCommand(["action": "open", "name": "one", "beside": ["nope"]]).get())
+        XCTAssertEqual(f.store.canvasAreas.count, 3, "nothing changed")
+    }
+
+    func testAreasAreWholeLabelledAndNeverOverlap() {
+        let bounds = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+        for counts in [[1, 1], [2, 3], [1, 6], [3, 3, 3], [1, 2, 3, 4], [2, 2, 2, 2, 2]] {
+            let areas = counts.enumerated().map { CanvasArea(id: UUID(), title: "\($0.offset)", tiles: (0..<$0.element).map { _ in UUID() }) }
+            var tree = LayoutTree()
+            tree.reconcile(visible: areas.flatMap(\.tiles), areas: areas.map(\.tiles), in: bounds)
+            let (frames, labels) = LayoutTree.label(areas, in: tree.frames(in: bounds), height: 24)
+            XCTAssertEqual(frames.count, counts.reduce(0, +))
+            XCTAssertEqual(labels.count, counts.count, "\(counts): every area has its label")
+            let all = Array(frames.values) + Array(labels.values)
+            for (index, frame) in all.enumerated() {
+                XCTAssertTrue(bounds.insetBy(dx: -1, dy: -1).contains(frame))
+                for other in all[(index + 1)...] { XCTAssertFalse(frame.insetBy(dx: 1, dy: 1).intersects(other.insetBy(dx: 1, dy: 1)), "\(counts)") }
+            }
+            XCTAssertTrue(frames.values.allSatisfy { $0.width >= LayoutTree.minTile.width && $0.height >= LayoutTree.minTile.height }, "\(counts)")
+        }
     }
 
     // MARK: - Where it stands

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 enum LayoutMode: String, CaseIterable, Codable {
     case focus, split, grid
@@ -42,6 +43,9 @@ final class TerminalAreaView: NSView {
     /// Whose arrangement `trees` is: a group's, or that of every session.
     private var group: UUID?
     private var handles: [DividerHandle] = []
+    /// The groups the grid shows, when it shows more than one, and the label over each.
+    private var areas: [CanvasArea] = []
+    private var areaLabels: [UUID: NSHostingView<AreaLabel>] = [:]
 
     var onSelectTile: ((UUID) -> Void)?
     var onMinimizeTile: ((UUID) -> Void)?
@@ -135,7 +139,7 @@ final class TerminalAreaView: NSView {
 
     /// Shows `visible` in `mode`, focusing `focused`. `takeFocus` moves keyboard focus into the
     /// focused terminal; status-driven refreshes pass false so they never steal it from a field.
-    func apply(mode: LayoutMode, visible: [UUID], focused: UUID?, group: UUID? = nil, takeFocus: Bool = true) {
+    func apply(mode: LayoutMode, visible: [UUID], focused: UUID?, group: UUID? = nil, areas: [CanvasArea] = [], takeFocus: Bool = true) {
         let regrouped = group != self.group
         if regrouped {
             self.group = group
@@ -152,9 +156,10 @@ final class TerminalAreaView: NSView {
             clearDragChrome()
             self.drag = nil
         }
-        let changed = regrouped || mode != self.mode || nextVisible != visibleOrder
+        let changed = regrouped || areas != self.areas || mode != self.mode || nextVisible != visibleOrder
         self.mode = mode
         visibleOrder = nextVisible
+        self.areas = areas
         let visibleSet = Set(visibleOrder)
         for (id, tile) in tiles {
             let isVisible = visibleSet.contains(id)
@@ -222,10 +227,10 @@ final class TerminalAreaView: NSView {
 
     /// Adopts a tile shape chosen for the user (Sumi), kept like one they dragged.
     /// Frames follow on the next layout pass, once the store has shown exactly these tiles.
-    func setTree(_ root: LayoutNode, for mode: LayoutMode) {
+    func setTree(_ root: LayoutNode, for mode: LayoutMode, group: UUID? = nil) {
         let tree = LayoutTree(root: root, customized: true)
         // Meant for every session, also while a group is still showing.
-        if group != nil { group = nil; loadTrees() }
+        if group != self.group { self.group = group; loadTrees() }
         trees[mode] = tree
         LayoutTreeStore.save(tree, LayoutTreeStore.key(mode, group: group))
         needsLayout = true
@@ -263,15 +268,34 @@ final class TerminalAreaView: NSView {
     /// Reconciles the current tree with what's visible and returns every tile's frame.
     private func currentFrames() -> [UUID: NSRect] {
         guard multiTile, var tree = trees[mode] else {
+            placeLabels([:])
             return visibleOrder.first.map { [$0: tileArea] } ?? [:]
         }
         let before = tree
-        tree.reconcile(visible: visibleOrder, in: tileArea)
+        tree.reconcile(visible: visibleOrder, areas: areas.map(\.tiles), in: tileArea)
         if tree != before {
             trees[mode] = tree
             LayoutTreeStore.save(tree, LayoutTreeStore.key(mode, group: group))
         }
-        return tree.frames(in: tileArea)
+        let labelled = LayoutTree.label(areas, in: tree.frames(in: tileArea), height: AreaLabel.height)
+        placeLabels(labelled.labels)
+        return labelled.frames
+    }
+
+    private func placeLabels(_ frames: [UUID: CGRect]) {
+        for (id, label) in areaLabels where frames[id] == nil {
+            label.removeFromSuperview()
+            areaLabels[id] = nil
+        }
+        for area in areas {
+            guard let frame = frames[area.id] else { continue }
+            let view = AreaLabel(title: area.title, count: area.tiles.count)
+            let label = areaLabels[area.id] ?? NSHostingView(rootView: view)
+            label.rootView = view
+            label.frame = frame.integral
+            if label.superview == nil { addSubview(label, positioned: .below, relativeTo: tiles.values.first) }
+            areaLabels[area.id] = label
+        }
     }
 
     private func animateToLayout() {
@@ -389,16 +413,27 @@ final class TerminalAreaView: NSView {
         clearDragChrome()
         var moved = false
         if let drop, var tree = trees[mode], tree.apply(drop, moving: id, in: tileArea) {
+            // Traded with a tile of another group: the arrangement is the user's from here.
+            if case .swap(let other) = drop, areas.first(where: { $0.tiles.contains(id) })?.tiles.contains(other) == false { tree.customized = true }
             trees[mode] = tree
             saveTree()
             // Before reconciling: an untouched tree is rebuilt from the visible order, which
             // would put the tiles straight back.
             visibleOrder = tree.leaves
+            areas = areas.map { area in CanvasArea(id: area.id, title: area.title, tiles: visibleOrder.filter(area.tiles.contains)) }
             moved = true
         }
         drag = nil
         settle(tile)
-        if moved { onReorder?(visibleOrder) }
+        guard moved, var dropped = trees[mode] else { return }
+        onReorder?(visibleOrder)
+        // An order the store can't keep (an agent's browser before the agent) stays as a shape.
+        if !areas.isEmpty, visibleOrder != dropped.leaves {
+            dropped.customized = true
+            trees[mode] = dropped
+            saveTree()
+            needsLayout = true
+        }
     }
 
     /// Escape mid-drag: the tile flies home and the rest of the gesture is ignored.
@@ -449,7 +484,7 @@ final class TerminalAreaView: NSView {
         guard multiTile, drag == nil, let id = lastFocused, visibleOrder.contains(id), var tree = trees[mode] else {
             NSSound.beep(); return
         }
-        tree.reconcile(visible: visibleOrder, in: tileArea)
+        tree.reconcile(visible: visibleOrder, areas: areas.map(\.tiles), in: tileArea)
         guard tree.move(id, toCanvas: edge, in: tileArea) else { NSSound.beep(); return }
         trees[mode] = tree
         saveTree()
@@ -574,5 +609,24 @@ final class DividerHandle: NSView {
     override func mouseUp(with event: NSEvent) {
         if dragging { onEnd?() }
         dragging = false
+    }
+}
+
+/// The name over a group's tiles, when the grid shows more than one group.
+struct AreaLabel: View {
+    static let height = Size.iconButton
+    let title: String
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            Text(title).font(Typeface.callout.weight(.semibold)).foregroundStyle(Tone.muted).lineLimit(1).truncationMode(.middle)
+            Text(String(count)).font(Typeface.caption).monospacedDigit().foregroundStyle(Tone.faint)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.xs)
+        .frame(height: Self.height)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title), \(count) on screen")
     }
 }

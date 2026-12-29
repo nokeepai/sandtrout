@@ -14,7 +14,7 @@ struct GroupDeck: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Radius.pane, style: .continuous) }
-    private var isOpen: Bool { store.openGroupID == group.id }
+    private var isOpen: Bool { !store.showsAll && store.groupsInView.contains(group.id) }
 
     var body: some View {
         let phase = store.phase(of: group)
@@ -54,7 +54,9 @@ struct GroupDeck: View {
 
     private func header(_ phase: GroupPhase) -> some View {
         HStack(spacing: Space.s) {
-            Button { store.open(group) } label: {
+            Button {
+                if NSEvent.modifierFlags.contains(.command) { store.toggleBeside(group.id) } else { store.open(group) }
+            } label: {
                 HStack(spacing: Space.s) {
                     Image(systemName: isOpen ? "rectangle.stack.fill" : "rectangle.stack")
                         .font(Typeface.callout)
@@ -68,7 +70,7 @@ struct GroupDeck: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Show only this group. The grid button at the bottom shows every session again.")
+            .help("Show only this group. ⌘-click shows it beside the others on screen; the grid button shows every session.")
             .accessibilityLabel("Group \(group.name), \(phase.text)")
             IconButton(symbol: expanded ? "chevron.up" : "chevron.down", help: expanded ? "Stack the cards" : "Show every card in full") {
                 withAnimation(Motion.animation(reduceMotion)) { expanded.toggle() }
@@ -78,6 +80,8 @@ struct GroupDeck: View {
         .padding(.top, Space.xxs)
         .contextMenu {
             Button("Show Only This Group") { store.open(group) }
+            if !isOpen { Button("Show Beside Current") { store.toggleBeside(group.id) } }
+            else if store.groupsInView.count > 1 { Button("Take Off Screen") { store.toggleBeside(group.id) } }
             Button("Message Everyone…") { actions.showGroupChat(group) }
             let others = store.sessions.filter { SessionStore.canGroup($0) && !group.members.contains($0.id) }
             Menu("Add Agent") {
@@ -143,7 +147,7 @@ private struct BackCard: View {
         .overlay(shape.strokeBorder(focused ? Tone.focus : selected ? Tone.muted : Tone.hairline, lineWidth: Size.hairline))
         .contentShape(Rectangle())
         // A tap, not a button: a button would take the press that starts a drag.
-        .onTapGesture { store.choose(session) }
+        .onTapGesture { store.choose(session, beside: NSEvent.modifierFlags.contains(.command)) }
         .focusable(interactions: .activate)
         .focused($focused)
         .focusEffectDisabled()
@@ -195,6 +199,11 @@ struct GroupItems: View {
             Divider()
             Button("New Group…") { actions.newGroup(session) }
         }
+        if mine == nil, !store.liveGroups.isEmpty, !store.showsAll, store.openGroupID != nil || !store.besideIDs.isEmpty {
+            Button(store.groupsInView.contains(SessionGroup.none) ? "Take Independent Sessions Off Screen" : "Show Independent Sessions Beside Current") {
+                store.toggleBeside(SessionGroup.none)
+            }
+        }
         if let mine { Button("Remove from “\(mine.name)”") { store.removeFromGroup(session) } }
     }
 }
@@ -202,7 +211,11 @@ struct GroupItems: View {
 extension SessionStore {
     /// A card in the sidebar was clicked: a grouped agent shows with its group, any
     /// other with those in no group.
-    func choose(_ session: TerminalSession) {
+    /// `beside` (⌘-click) puts those beside what the canvas shows instead, or takes them away.
+    func choose(_ session: TerminalSession, beside: Bool = false) {
+        if beside, !groups.isEmpty, !session.isSumi, !session.spec.isSubagent {
+            return toggleBeside(group(of: session)?.id ?? SessionGroup.none)
+        }
         if !session.isSumi, !session.spec.isSubagent, !session.isDetached { showsAll = false }
         select(session)
     }

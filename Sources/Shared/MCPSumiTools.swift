@@ -123,7 +123,7 @@ let sumiBoardToolDefinitions: [[String: Any]] = [
     ],
     [
         "name": "group",
-        "description": "The user's groups: agents on one thing, shown together. list: each group, its state and who asks what. create (name, terminals), add, remove (terminals), rename (new_name). open shows only that group on the Mac, show_all every session. ungroup takes it apart; its agents keep running. \"#name\" works in send_message (to all), read_terminal (its messages) and wherever a tool takes terminals.",
+        "description": "The user's groups: agents on one thing, shown together. list: each group, its state and who asks what. create (name, terminals), add, remove (terminals), rename (new_name). open shows only that group on the Mac, or beside others (beside: their names, \"ungrouped\" for the rest); show_all every session. ungroup takes it apart; its agents keep running. \"#name\" works in send_message (to all), read_terminal (its messages) and wherever a tool takes terminals.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -131,6 +131,7 @@ let sumiBoardToolDefinitions: [[String: Any]] = [
                 "name": ["type": "string"],
                 "terminals": ["type": "array", "items": ["type": "string"]],
                 "new_name": ["type": "string"],
+                "beside": ["type": "array", "items": ["type": "string"]],
             ],
             "required": ["action"],
         ],

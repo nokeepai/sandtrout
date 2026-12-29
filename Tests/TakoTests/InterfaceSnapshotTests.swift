@@ -158,7 +158,8 @@ final class InterfaceSnapshotTests: XCTestCase {
         let other = sample("navigation", kind: .claude, branch: "feat/navigation", state: .idle)
         claude.activity = "WebSearch: local-first sync"
         neon.activity = "Read: docs/sync.md"
-        let sessions = [claude, neon, other]
+        let builder = sample("api", kind: .claude, branch: "feat/api", state: .working), tester = sample("checks", kind: .codex, branch: "feat/api", state: .working)
+        let sessions = [claude, neon, other, builder, tester]
         defer { sessions.forEach { $0.terminate() } }
         for session in sessions { terminalPixels(session, lines: [("@" + session.label, .accent), ("", .normal), ("  Reading…", .muted)]) }
         let store = SessionStore(previewSessions: sessions)
@@ -190,6 +191,12 @@ final class InterfaceSnapshotTests: XCTestCase {
         try captureWorkspace(store: store, output: output, name: "group-none", showInspector: false, captureNarrow: false)
         store.setLayout(.grid)
         try captureWorkspace(store: store, output: output, name: "group-all", showInspector: false, captureNarrow: false)
+        let build = try XCTUnwrap(store.createGroup("build", of: [builder, tester]))
+        store.open(try XCTUnwrap(store.groups.first))
+        store.toggleBeside(build.id)
+        try captureWorkspace(store: store, output: output, name: "group-beside", showInspector: false, captureNarrow: false)
+        store.setLayout(.grid)
+        try captureWorkspace(store: store, output: output, name: "group-everything", showInspector: false, captureNarrow: false)
         store.open(try XCTUnwrap(store.groups.first))
         try captureWorkspace(store: store, output: output, name: "group-open", captureNarrow: false)
     }
