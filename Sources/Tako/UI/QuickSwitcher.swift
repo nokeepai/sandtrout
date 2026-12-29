@@ -44,9 +44,13 @@ enum SwitcherModel {
     }
 
     private static func messageItem(_ query: String, store: SessionStore) -> SwitcherItem? {
-        guard query.hasPrefix("@"), let space = query.firstIndex(of: " ") else { return nil }
-        let label = String(query[query.index(after: query.startIndex)..<space])
+        guard query.hasPrefix("@") || query.hasPrefix("#"), let space = query.firstIndex(of: " ") else { return nil }
+        let label = String(query[..<space])
         let text = query[space...].trimmingCharacters(in: .whitespaces)
+        if !text.isEmpty, label.hasPrefix("#"), let group = store.group(named: label) {
+            return SwitcherItem(id: "msg", title: "Send to everyone in \(group.name)", subtitle: text, symbol: "paperplane.fill",
+                                tint: Palette.accent, kind: .action { store.sayToGroup(group.id, text) }, group: "Message")
+        }
         guard !text.isEmpty, let target = store.find(label) else { return nil }
         return SwitcherItem(id: "msg", title: "Send to \(target.label)", subtitle: text, symbol: "paperplane.fill",
                             tint: Palette.accent, kind: .message(target, text), group: "Message")
@@ -80,6 +84,10 @@ enum SwitcherModel {
                                     symbol: "list.bullet.rectangle", tint: Tone.muted,
                                     kind: .action(send(#selector(AppDelegate.showStandup(_:))))))
         }
+        all += store.liveGroups.map { group in
+            SwitcherItem(id: "group-\(group.id)", title: "Open Group \(group.name)", subtitle: store.phase(of: group).text,
+                         symbol: "rectangle.stack", tint: Tone.muted, kind: .action { store.open(group) }, group: "Groups")
+        }
         all += SessionKind.allCases.filter { $0 != .server }.map { kind in
             SwitcherItem(id: "new-\(kind.rawValue)", title: "New \(kind.displayName)", subtitle: "In the current folder",
                          symbol: kind.symbol, tint: kind.tint, kind: .action { quickCreate(kind) }, group: "Create", mark: kind)
@@ -96,7 +104,7 @@ enum SwitcherModel {
                                 tint: Tone.muted, kind: .action(send(#selector(AppDelegate.evenOutTiles(_:)))), group: "Arrange"))
         guard !query.isEmpty else { return all }
         let ranked: [(item: SwitcherItem, score: Int, index: Int)] = all.enumerated()
-            .map { (item: $0.element, score: fuzzyScore(query, $0.element.title), index: $0.offset) }
+            .map { (item: $0.element, score: fuzzyScore(query.hasPrefix("#") ? String(query.dropFirst()) : query, $0.element.title), index: $0.offset) }
         let matches = ranked.filter { $0.score > 0 }.sorted { lhs, rhs in
             if lhs.score != rhs.score { return lhs.score > rhs.score }
             return lhs.index < rhs.index

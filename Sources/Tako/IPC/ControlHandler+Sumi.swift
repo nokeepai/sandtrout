@@ -29,6 +29,8 @@ extension ControlHandler {
             store.doctor { reply(.success(text: $0)) }
         case "recall":
             reply(.success(text: store.recall(project: args["project"] as? String)))
+        case "group":
+            send(store.groupCommand(args))
         case "peer":
             store.peerCommand(args) { send($0) }
         default:

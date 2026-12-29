@@ -31,18 +31,19 @@ struct SidebarView: View {
                                            resume: { store.continueInterrupted() }, dismiss: { store.dismissInterrupted() })
                                 .padding(.top, Space.m)
                         }
+                        if !groups.decks.isEmpty {
+                            header("Groups", count: groups.decks.count)
+                            ForEach(groups.decks, id: \.group.id) { deck in
+                                GroupDeck(group: deck.group, store: store, actions: actions, helpers: helpers, tree: groups)
+                            }
+                        }
                         ForEach(groups.projects, id: \.name) { project in
                             header(project.name, count: project.agents.count)
                             ForEach(project.agents) { session in
                                 AgentRow(session: session, store: store, actions: actions)
                                     .id(session.id)
-                                HelpersLine(session: session, tree: helpers)
-                                ForEach(groups.chromeHelpers(of: session)) { helper in
-                                    AgentRow(session: helper, store: store, actions: actions).id(helper.id).padding(.leading, Space.l)
-                                }
-                                ForEach(groups.browsers(of: session)) { browser in
-                                    UtilityRow(session: browser, store: store, actions: actions, nested: true).id(browser.id)
-                                }
+                                    .grouping(session, in: store)
+                                AgentBelongings(session: session, store: store, actions: actions, helpers: helpers, tree: groups)
                             }
                         }
                         if !helpers.orphans.isEmpty {
@@ -126,6 +127,25 @@ struct SidebarView: View {
     }
 }
 
+/// What sits under an agent's row: its subagents, its Chrome helpers and its browsers.
+struct AgentBelongings: View {
+    let session: TerminalSession
+    let store: SessionStore
+    let actions: SessionActions
+    let helpers: SidebarHelpers
+    let tree: SidebarGroups
+
+    var body: some View {
+        HelpersLine(session: session, tree: helpers)
+        ForEach(tree.chromeHelpers(of: session)) { helper in
+            AgentRow(session: helper, store: store, actions: actions).id(helper.id).padding(.leading, Space.l)
+        }
+        ForEach(tree.browsers(of: session)) { browser in
+            UtilityRow(session: browser, store: store, actions: actions, nested: true).id(browser.id)
+        }
+    }
+}
+
 // MARK: - Rows
 
 /// How many times agent rows ran their body: one integer, read by the test that keeps a store
@@ -145,7 +165,7 @@ private struct RowPress {
     var other: (() -> Void)?
 
     @MainActor func perform() {
-        if let session { store?.select(session) }
+        if let session { store?.choose(session) }
         other?()
     }
 }
@@ -747,7 +767,7 @@ private struct QuestionOptionRow: View {
 }
 
 /// Browsers, servers and shells: one line each.
-private struct UtilityRow: View {
+struct UtilityRow: View {
     @ObservedObject var session: TerminalSession
     let store: SessionStore
     let actions: SessionActions
@@ -1376,6 +1396,7 @@ struct SessionMenu: View {
             session.store?.setMinimized(session, !session.isMinimized)
         }
         Button("Rename…") { actions.rename(session) }
+        if let store = session.store, SessionStore.canGroup(session) { GroupItems(session: session, store: store, actions: actions) }
         if session.kind.isAgent && !session.spec.agentMayRename {
             Button("Let Agent Name It") { actions.releaseLabel(session) }
         }
@@ -1421,6 +1442,11 @@ struct SessionMenu: View {
 struct SessionActions {
     var newSession: () -> Void
     var rename: (TerminalSession) -> Void
+    /// Asks for a name: for a new group of this agent, or for a group there is.
+    var newGroup: (TerminalSession) -> Void = { _ in }
+    var renameGroup: (SessionGroup) -> Void = { _ in }
+    /// Opens the inspector on the group's messages.
+    var showGroupChat: (SessionGroup) -> Void = { _ in }
     var releaseLabel: (TerminalSession) -> Void
     var restart: (TerminalSession) -> Void
     var close: (TerminalSession) -> Void

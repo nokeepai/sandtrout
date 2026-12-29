@@ -107,6 +107,7 @@ final class InterfaceSnapshotTests: XCTestCase {
         try capture(BoxListView(preview: boxes, onDone: {}).background(Tone.floor), size: NSSize(width: 760, height: 420), name: "cloud-boxes", output: output)
         let offer = SwarmOffer(SwarmTerms(helpers: 12, boxes: 2, dollars: 0.5), mostBoxes: 3, mostDollars: 1)
         try capture(SwarmTermsView(offer: offer).background(Tone.floor), size: NSSize(width: 320, height: 110), name: "swarm-terms", output: output)
+        try captureGroups(output)
         try captureStartup(output)
         try captureApprovals(output)
         try captureWorkspace(store: store, output: output)
@@ -149,6 +150,48 @@ final class InterfaceSnapshotTests: XCTestCase {
                                         sentAt: now.addingTimeInterval(-1500), outcome: .dropped("@release-notes was closed"),
                                         updatedAt: now.addingTimeInterval(-1200)),
                                   from: builder.id)
+    }
+
+    /// A group while it works, asks, asks in plain words and is done; then open, with its messages.
+    private func captureGroups(_ output: URL) throws {
+        let claude = sample("papers", kind: .claude, branch: "main", state: .working), neon = sample("neon", kind: .agy, branch: "main", state: .working)
+        let other = sample("navigation", kind: .claude, branch: "feat/navigation", state: .idle)
+        claude.activity = "WebSearch: local-first sync"
+        neon.activity = "Read: docs/sync.md"
+        let sessions = [claude, neon, other]
+        defer { sessions.forEach { $0.terminate() } }
+        for session in sessions { terminalPixels(session, lines: [("@" + session.label, .accent), ("", .normal), ("  Reading…", .muted)]) }
+        let store = SessionStore(previewSessions: sessions)
+        sessions.forEach { $0.store = store }
+        let group = try XCTUnwrap(store.createGroup("research", of: [claude, neon]))
+        func sidebar(_ name: String) throws {
+            try capture(SidebarView(store: store, actions: inertActions), size: NSSize(width: 336, height: 620), name: "group-" + name, output: output)
+        }
+        try sidebar("working")
+        claude.pendingQuestion = PendingQuestion.parse(toolInput: ["questions": [[
+            "question": "Which sync engine should I go deep on?", "header": "Engine", "multiSelect": false,
+            "options": [["label": "Automerge", "description": "Mature, larger documents"], ["label": "Yjs", "description": "Fast, plain text first"]],
+        ]]])
+        claude.apply(.processStarted, source: "visual fixture", force: .needsInput("Question"))
+        try sidebar("asks")
+        claude.pendingQuestion = nil
+        claude.apply(.processStarted, source: "visual fixture", force: .idle)
+        claude.summary = "Compared the two engines"
+        neon.apply(.processStarted, source: "visual fixture", force: .idle)
+        neon.summary = "Read the docs"
+        neon.lastReply = "Both work offline.\n\nShould I also look at pricing?"
+        try sidebar("asks-in-words")
+        neon.settledReply = neon.replyCount
+        try sidebar("done")
+        store.note(GroupMessage(text: "Compare notes before you write anything up."), in: group.id)
+        store.note(GroupMessage(from: "papers", text: "Automerge keeps full history; I have benchmarks for 10k edits."), in: group.id)
+        store.note(GroupMessage(from: "neon", text: "Yjs is smaller on the wire. I'll take the network part."), in: group.id)
+        store.choose(other)
+        try captureWorkspace(store: store, output: output, name: "group-none", showInspector: false, captureNarrow: false)
+        store.setLayout(.grid)
+        try captureWorkspace(store: store, output: output, name: "group-all", showInspector: false, captureNarrow: false)
+        store.open(try XCTUnwrap(store.groups.first))
+        try captureWorkspace(store: store, output: output, name: "group-open", captureNarrow: false)
     }
 
     /// Agents in their first moments: starting, waiting on folder trust, exited before their

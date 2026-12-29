@@ -77,6 +77,7 @@ extension SessionStore {
         if cost > 0 { head += String(format: " · $%.2f this session", cost) }
         var lines = [head]
         lines += agents.map { standupLine($0, git: git[$0.id], now: now) }
+        lines += liveGroups.map { "group " + describe($0) }
         if !sumiBrain.plan.tasks.isEmpty { lines.append(sumiBrain.plan.describe(now: now)) }
         let warnings = Steward.shared.escalations.filter { warning in warning.kind == .takoMemory || agents.contains { $0.id.uuidString == warning.sessionID } }
         if !warnings.isEmpty { lines.append("Steward: " + warnings.map(\.message).joined(separator: "; ")) }

@@ -12,7 +12,7 @@ extension SessionStore {
                                  "close_terminal", "save_layout", "restore_layout", "watch_terminal",
                                  "session_history", "reopen_session", "machine_status", "set_policy", "detach_terminals",
                                  "handle_waiting", "stop_handling", "answer_prompt", "phone_mode",
-                                 "choose_option", "trust_folder", "sign_in", "interrupt_agent"]
+                                 "choose_option", "trust_folder", "sign_in", "interrupt_agent", "group"]
         .map { "mcp__tako__" + $0 }
 
     /// Where Sumi runs. Its own folder, trusted once: Claude Code asks to trust the home
@@ -218,6 +218,8 @@ extension SessionStore {
     /// Sumi's view request. `tiles` sets the grid exactly: the sessions it names show in
     /// that shape, servers it leaves out go to the strip, and everything else to the shelf.
     func arrange(layout: LayoutMode?, focus: TerminalSession?, tiles: LayoutNode?) {
+        // Exact tiles can name anyone, so they are laid out among all the sessions.
+        if tiles != nil { showAll() }
         if let tiles {
             let shown = Set(tiles.leaves)
             for session in sessions where !session.isSumi && !session.spec.isSubagent {
@@ -257,7 +259,7 @@ extension SessionStore {
     /// Remembers the window as it is now under `name`.
     func saveLayout(_ name: String) {
         var tiles: TileSpec?
-        if layout == .grid, let root = LayoutTreeStore.load(LayoutMode.grid.rawValue)?.root {
+        if layout == .grid, let root = LayoutTreeStore.load(LayoutTreeStore.key(.grid, group: canvasGroup))?.root {
             tiles = tileSpec(root)
         }
         var all = savedLayouts
@@ -361,7 +363,11 @@ extension SessionStore {
     /// Gathers what Sumi should hear about this change, so one agent's finished work can
     /// start the next. It wakes once for the digest, not once per event.
     func reportToSumi(_ session: TerminalSession, from previous: AgentState) {
-        if waitsOnOwnJob(session, from: previous) { return }
+        let question = groupQuestion(session, from: previous)
+        if waitsOnOwnJob(session, from: previous) {
+            if let question { addToSumiDigest(question) }
+            return
+        }
         logFinish(session, from: previous)
         // The plan moves with its owners even while Sumi is away; Sumi hears when it's back.
         planSawStateChange(session, from: previous)
@@ -382,7 +388,8 @@ extension SessionStore {
                 "it's asking whether to trust this folder. Only the user can answer: they've been notified and can press Trust Folder on its card. Don't send it input", note: nil)))
         }
         extraSumiEvents(session, from: previous).forEach { addToSumiDigest($0) }
-        guard let (event, watched) = sumiEvent(session, from: previous) else { return }
+        if let question { addToSumiDigest(question) }
+        guard let (event, watched) = sumiEvent(session, from: previous), watched || question == nil else { return }
         // Nobody waits for an unwatched finish, so it can gather; the rest goes at its kind's pace.
         if case .finished = event.kind {
             addFinish(event, of: session, pace: watched ? .soon : .gather)

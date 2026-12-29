@@ -1204,6 +1204,12 @@ struct ControlHandler {
     }
 
     private func send(_ request: ControlRequest) -> ControlResponse {
+        if isUser, let group = request.target.flatMap(addressedGroup) {
+            guard let missed = store.sayToGroup(group.id, request.text ?? "") else { return .failure("message is empty") }
+            let left = missed.map { "@" + $0 }.joined(separator: ", ")
+            if missed.count == store.members(of: group).count { return .failure("not sent: \(left) can't take messages now") }
+            return .success(text: "sent to \(group.address)" + (left.isEmpty ? "" : ", but not to \(left)"))
+        }
         guard let target = resolve(request.target) else { return notFound(request.target) }
         let text = sanitizeMessage(request.text ?? "")
         guard !text.isEmpty else { return .failure("message is empty") }
@@ -1216,13 +1222,55 @@ struct ControlHandler {
     /// when it is said.
     private func sendFromAgent(_ request: ControlRequest, reply: @escaping ControlServer.Reply) {
         guard let sender = callerAgent else { return reply(.failure("not allowed from a detached process")) }
+        if request.target?.hasPrefix("#") == true { return reply(sendToGroup(request, from: sender)) }
         guard let target = resolve(request.target) else { return reply(notFound(request.target)) }
         let text = sanitizeMessage(request.text ?? "")
         if let refusal = sendRefusal(text, label: request.target, from: sender, to: target) { return reply(.failure(refusal)) }
-        let framed = agentMessagePrefix + "\(sender.label) (\(sender.kind.displayName), via Tako): \(singleLine(text))"
+        let delivery = post(text, from: sender, to: target)
+        guard delivery.accepted else { return reply(.failure(delivery.reply)) }
+        guard delivery.outcome == .delivered else {
+            return reply(.success(text: delivery.reply + (sender.isSumi && delivery.outcome == .queued ? dialogHint(target) : "")))
+        }
+        target.whenReturned(delivery.id) { held in
+            reply(.success(text: held.map { "Queued (message \(delivery.id)): NOT delivered yet; \($0). You'll be told when it lands, or if it can't." }
+                ?? delivery.reply))
+        }
+    }
+
+    /// The group "#name" means, if it is an address of one.
+    private func addressedGroup(_ target: String) -> SessionGroup? {
+        target.hasPrefix("#") ? store.group(named: target) : nil
+    }
+
+    /// send_message to "#research": every other member gets it, each as a message of its own. Only
+    /// the group's agents and Sumi write to it.
+    private func sendToGroup(_ request: ControlRequest, from sender: TerminalSession) -> ControlResponse {
+        let mine = store.group(of: sender)
+        guard let group = request.target.flatMap(addressedGroup), sender.isSumi || group.id == mine?.id else {
+            return .failure("not sent: " + (mine.map { "you can write to your own group, \($0.address)" } ?? (sender.isSumi
+                ? "no such group; the group tool lists them" : "you're in no group. Send to a terminal by its label")))
+        }
+        let text = sanitizeMessage(request.text ?? "")
+        let others = store.members(of: group).filter { $0.id != sender.id && mayReach($0) }
+        guard !others.isEmpty else { return .failure("not sent: nobody else is in \(group.address)") }
+        var lines: [String] = [], missed: [String] = []
+        for target in others {
+            let refusal = sendRefusal(text, label: nil, from: sender, to: target)
+            let delivery = refusal == nil ? post(text, from: sender, to: target, group: group) : nil
+            if delivery?.accepted != true { missed.append(target.label) }
+            lines.append(refusal ?? delivery?.reply ?? "")
+        }
+        guard missed.count < others.count else { return .failure(lines.joined(separator: "; ")) }
+        store.note(GroupMessage(from: sender.label, text: text, missed: missed.isEmpty ? nil : missed), in: group.id)
+        return .success(text: "\(group.address): " + lines.joined(separator: "; "))
+    }
+
+    private func post(_ text: String, from sender: TerminalSession, to target: TerminalSession, group: SessionGroup? = nil) -> Delivery {
+        let place = group.map { ", to all of group \($0.address)" } ?? ""
+        let framed = agentMessagePrefix + "\(sender.label) (\(sender.kind.displayName), via Tako\(place)): \(singleLine(text))"
         let midTurn = target.state == .working
         let delivery = target.post(framed, from: MessageSender(sender))
-        guard delivery.accepted else { return reply(.failure(delivery.reply)) }
+        guard delivery.accepted else { return delivery }
         // An answer goes to whoever wrote, also if another terminal takes the label meanwhile.
         store.addressBook.known[target.id, default: [:]][sender.label] = sender.id
         if sender.spec.delegatedBy?.session == target.id { sender.delegatedReport.messagedParent(delivery.id) }
@@ -1231,13 +1279,7 @@ struct ControlHandler {
             store.sumiWatches[target.id] = ""
         }
         if sender.isSumi, midTurn { store.sumiBrain.sentMidTurn.insert(target.id) }
-        guard delivery.outcome == .delivered else {
-            return reply(.success(text: delivery.reply + (sender.isSumi && delivery.outcome == .queued ? dialogHint(target) : "")))
-        }
-        target.whenReturned(delivery.id) { held in
-            reply(.success(text: held.map { "Queued (message \(delivery.id)): NOT delivered yet; \($0). You'll be told when it lands, or if it can't." }
-                ?? delivery.reply))
-        }
+        return delivery
     }
 
     /// Why this message doesn't go out at all, or nil.
@@ -1271,6 +1313,10 @@ struct ControlHandler {
     /// Agents can read agents and servers. Shell scrollback can hold secrets, so only the user
     /// reads shells.
     private func read(_ request: ControlRequest, reply: @escaping ControlServer.Reply) {
+        if let group = request.target.flatMap(addressedGroup),
+           isUser || callerSumi != nil || callerAgent.flatMap(store.group(of:))?.id == group.id {
+            return reply(.success(text: store.groupFeed(group, last: max(1, min(request.lines ?? 40, SessionGroup.messagesKept)))))
+        }
         guard let target = resolve(request.target) else { return reply(notFound(request.target)) }
         if !isUser && target.kind == .shell && target.id != callerSession?.id {
             return reply(.failure("@\(target.label) is a shell; agents can't read shells"))

@@ -25,6 +25,8 @@ struct SumiEvent: Codable, Equatable {
         case onOwnJob(String, minutes: Int)
         /// Tako restarted: what came back, what didn't, and what was cut off.
         case restored(String)
+        /// Every agent of one of the user's groups is done.
+        case group(String)
     }
 
     var label: String
@@ -84,7 +86,7 @@ struct SumiEvent: Codable, Equatable {
         case .onOwnJob(let job, let minutes):
             line += "isn't finished: its turn ended \(minutes) min ago, but a job it started in the background still runs: \(job). "
                 + "You hear when it reports; read_terminal it if that is too long"
-        case .restored(let what): return what
+        case .restored(let what), .group(let what): return what
         }
         if let note { line += " (your note: \(note))" }
         return line

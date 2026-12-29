@@ -10,7 +10,7 @@ final class SessionStore: ObservableObject {
     @Published var inspectedHelper: TerminalSession?
     @Published var queuedHelpers: [LaunchSpec] = []
     var onShowHelper: (() -> Void)?
-    @Published private(set) var layout: LayoutMode = LayoutMode(rawValue: UserDefaults.standard.string(forKey: "layout") ?? "") ?? .focus
+    @Published var layout: LayoutMode = LayoutMode(rawValue: UserDefaults.standard.string(forKey: "layout") ?? "") ?? .focus
 
     /// Called when a session's surface view is created or replaced, so the window can mount it.
     var onSurfaceChange: ((TerminalSession) -> Void)?
@@ -111,6 +111,18 @@ final class SessionStore: ObservableObject {
     var restoration = Restoration()
     /// Asked while sessions come back. Tests answer it themselves.
     var memoryIsShort: @MainActor () -> Bool = { Steward.shared.isMemoryShort }
+    /// Agents working on one thing together (SessionStore+Groups).
+    @Published var groups: [SessionGroup] = []
+    /// The group the canvas shows; nil shows the sessions in no group. Not kept across launches.
+    @Published var openGroupID: UUID?
+    /// The grid button was pressed: groups and the rest together, until a session is chosen in the sidebar.
+    @Published var showsAll = false
+    /// The layout to go back to when that group is left.
+    var layoutBeforeGroup: LayoutMode?
+    /// Half-written messages to a group, kept while the inspector shows something else.
+    var groupDrafts: [UUID: String] = [:]
+    /// Entries of groups.json this build can't read, written back with every save.
+    var unreadableGroups: [Data] = []
     /// Agents whose turn the last quit cut off and nobody has continued since; the sidebar offers to.
     @Published var interrupted: Set<UUID> = []
     /// Marks as last handed to disk, so an unchanged set isn't written again.
@@ -126,7 +138,7 @@ final class SessionStore: ObservableObject {
     /// repositories snapshot in parallel.
     var checkpointQueues: [String: DispatchQueue] = [:]
     let pruneQueue = DispatchQueue(label: "dev.tako.checkpoints.prune", qos: .utility)
-    private var layoutBeforeZoom: LayoutMode?
+    var layoutBeforeZoom: LayoutMode?
 
     /// Account-wide usage windows, from the most recent statusLine report of any Claude session.
     @Published var rateLimits: RateLimits?
@@ -242,6 +254,8 @@ final class SessionStore: ObservableObject {
         // split and grid would drop the missing tiles from the saved arrangement for good.
         let selectedID = selected?.spec.isSubagent == true ? nil : self.selectedID
         if restoration.isUnderWay { return selectedID.map { [$0] } ?? [] }
+        // A group and the sessions in none are never mixed, unless all were asked for.
+        let sessions = self.sessions.filter(isInView)
         switch layout {
         case .focus:
             // A detached session shows in its own window; the canvas falls back to one it holds.
@@ -251,7 +265,8 @@ final class SessionStore: ObservableObject {
             return (recent.first { ids.contains($0) } ?? onCanvas.first?.id).map { [$0] } ?? []
         case .split:
             let hidden = Set(sessions.filter { $0.isMinimized || $0.isSumi || $0.spec.isSubagent || $0.isDetached }.map(\.id))
-            let pair = Set(recent.filter { !hidden.contains($0) }.prefix(2))
+            let here = Set(sessions.map(\.id))
+            let pair = Set(recent.filter { !hidden.contains($0) && here.contains($0) }.prefix(2))
             return arranged(sessions.filter { pair.contains($0.id) }).map(\.id)
         case .grid:
             // Servers live in the strip below the canvas unless pinned or selected; minimized
@@ -268,7 +283,7 @@ final class SessionStore: ObservableObject {
     /// Tiles in the user's order; anything they never moved keeps creation order after it.
     private func arranged(_ list: [TerminalSession]) -> [TerminalSession] {
         var rank: [UUID: Int] = [:]
-        for (index, id) in tileOrder.enumerated() where rank[id] == nil { rank[id] = index }
+        for (index, id) in (openGroup?.members ?? tileOrder).enumerated() where rank[id] == nil { rank[id] = index }
         return list.enumerated()
             .sorted { (rank[$0.element.id] ?? Int.max, $0.offset) < (rank[$1.element.id] ?? Int.max, $1.offset) }
             .map(\.element)
@@ -276,6 +291,13 @@ final class SessionStore: ObservableObject {
 
     /// Records a drag: `visible` is the new on-screen order.
     func setTileOrder(_ visible: [UUID]) {
+        // In a group its own order changes, not the one every session has.
+        if let index = groups.firstIndex(where: { $0.id == openGroupID }) {
+            let members = groups[index].members
+            groups[index].members = visible.filter(members.contains) + members.filter { !visible.contains($0) }
+            groupsChanged()
+            return
+        }
         let placed = Set(visible)
         let alive = Set(knownSpecs.map(\.id))
         tileOrder = (visible + tileOrder.filter { !placed.contains($0) }).filter(alive.contains)
@@ -293,11 +315,17 @@ final class SessionStore: ObservableObject {
             // Focus shows only the selection, so there may be nothing else on screen: fall back
             // like close does, to a session the canvas holds.
             let next = visibleIDs.first { $0 != session.id }.flatMap { id in sessions.first { $0.id == id } }
-                ?? sessions.last { $0.id != session.id && !$0.isSumi && !$0.spec.isSubagent && !$0.isMinimized && !$0.isDetached }
+                ?? lastOnCanvas(except: session)
             select(next)
         } else {
             onArrangementChange?()
         }
+    }
+
+    /// The newest session the canvas can show, one of those in view first.
+    private func lastOnCanvas(except gone: TerminalSession) -> TerminalSession? {
+        let free = sessions.filter { $0.id != gone.id && !$0.isSumi && !$0.spec.isSubagent && !$0.isMinimized && !$0.isDetached }
+        return free.last(where: isInView) ?? free.last
     }
 
     private func isExited(_ session: TerminalSession) -> Bool {
@@ -307,7 +335,10 @@ final class SessionStore: ObservableObject {
 
     func setLayout(_ mode: LayoutMode) {
         layoutBeforeZoom = nil
-        guard layout != mode else { return }
+        // The grid is every session, as it always was. Focus and split work inside a group.
+        let leaving = mode == .grid && !groups.isEmpty && !showsAll
+        if leaving { showAll() }
+        guard layout != mode || leaving else { return }
         layout = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "layout")
         onArrangementChange?()
@@ -381,7 +412,7 @@ final class SessionStore: ObservableObject {
     }
 
     /// Everything the sidebar lists, gathered in one pass over the sessions instead of one per row.
-    var sidebarGroups: SidebarGroups { SidebarGroups(sessions: sessions, projects: projects) }
+    var sidebarGroups: SidebarGroups { SidebarGroups(sessions: sessions, projects: projects, decks: liveGroups.map { ($0, members(of: $0)) }) }
 
     // MARK: - Child changes
 
@@ -617,11 +648,12 @@ final class SessionStore: ObservableObject {
         outlines[session.id] = nil
         addressBook.forget(session.id)
         recent.removeAll { $0 == session.id }
+        removeFromGroup(session)
         if !session.spec.isSubagent { onRemove?(session) }
         // Next in view, so closing a tile never brings back one the shelf or a window holds.
         if selectedID == session.id {
             select(visibleIDs.compactMap { id in sessions.first { $0.id == id } }.last
-                ?? sessions.last { !$0.isSumi && !$0.spec.isSubagent && !$0.isMinimized && !$0.isDetached })
+                ?? lastOnCanvas(except: session))
         } else if !session.spec.isSubagent {
             // The others re-flow into the space it left. A status-style refresh: the selection
             // didn't change, so keyboard focus stays where the user is (Sumi or ht may close it).
@@ -641,6 +673,12 @@ final class SessionStore: ObservableObject {
             return
         }
         if inspectedHelper != nil { inspectedHelper = nil }
+        // What was chosen has to show: in its own group, or among those in none.
+        // A detached one shows in its own window.
+        if let session, !session.isDetached, !isInView(session) {
+            if let other = group(of: session) { return open(other, selecting: session) }
+            leaveGroup()
+        }
         if let previous = selected { previous.lastViewedAt = Date() }
         // Choosing a minimized session is asking for it back.
         if let session, session.isMinimized {
@@ -730,10 +768,11 @@ final class SessionStore: ObservableObject {
         if let next, let session = sessions.first(where: { $0.id == next }) { select(session) }
     }
 
-    /// Sidebar order: agents by project, then servers and shells.
+    /// Sidebar order: groups, agents by project, then servers and shells.
     var navigationOrder: [TerminalSession] {
         let groups = sidebarGroups
-        return groups.projects.flatMap { $0.agents.flatMap { [$0] + groups.chromeHelpers(of: $0) + groups.browsers(of: $0) } }
+        return (groups.decks.flatMap(\.members) + groups.projects.flatMap(\.agents))
+            .flatMap { [$0] + groups.chromeHelpers(of: $0) + groups.browsers(of: $0) }
             + groups.utilities + groups.looseBrowsers
     }
 
@@ -782,6 +821,9 @@ final class SessionStore: ObservableObject {
             notifier.post(session: session, title: "All \(all.count) agents finished",
                           body: "\(changed) changed files. Compare them side by side, then right-click the best → Pick This One.",
                           foreground: !NSApp.isActive, kind: .finished)
+            if let group = finishedGroup(session) { tellSumi(finished: group, last: session) }
+        case .idle where previous == .working && finishedGroup(session) != nil:
+            if let group = finishedGroup(session) { announceFinish(of: group, last: session) }
         case .idle where previous == .working && session.kind.isAgent:
             if !isVisible {
                 session.unread = true
@@ -987,13 +1029,18 @@ final class SessionStore: ObservableObject {
 @MainActor
 struct SidebarGroups {
     let projects: [(name: String, agents: [TerminalSession])]
+    /// The user's groups. Who is in one isn't listed under its project as well.
+    let decks: [(group: SessionGroup, members: [TerminalSession])]
     private(set) var utilities: [TerminalSession] = []
     private(set) var looseBrowsers: [TerminalSession] = []
     private var helpersByAgent: [UUID: [TerminalSession]] = [:]
     private var browsersByAgent: [UUID: [TerminalSession]] = [:]
 
-    init(sessions: [TerminalSession], projects: [(name: String, agents: [TerminalSession])]) {
-        self.projects = projects
+    init(sessions: [TerminalSession], projects: [(name: String, agents: [TerminalSession])],
+         decks: [(group: SessionGroup, members: [TerminalSession])] = []) {
+        self.decks = decks
+        let grouped = Set(decks.flatMap(\.members).map(\.id))
+        self.projects = projects.map { (name: $0.name, agents: $0.agents.filter { !grouped.contains($0.id) }) }.filter { !$0.agents.isEmpty }
         let agents = Set(sessions.filter { $0.kind.isAgent && !$0.isSumi && !$0.spec.isSubagent }.map(\.id))
         for session in sessions {
             if let agent = session.spec.chromeHelperFor { helpersByAgent[agent, default: []].append(session) }
@@ -1131,6 +1178,10 @@ private struct SessionOutline: Equatable {
     let minimized: Bool
     let readyForReview: Bool
     let port: Int?
+    /// Its group's state depends on these.
+    let busyAtRest: Bool
+    let askedInReply: Bool
+    let asleep: Bool
 
     init(_ session: TerminalSession) {
         id = session.id
@@ -1145,5 +1196,8 @@ private struct SessionOutline: Equatable {
         minimized = session.isMinimized
         readyForReview = session.readyForReview
         port = session.spec.port
+        busyAtRest = !session.runningSubagents.isEmpty || !session.queue.isEmpty || session.store?.ownJob(session) != nil
+        asleep = session.isAsleep
+        askedInReply = session.askedInReply != nil
     }
 }

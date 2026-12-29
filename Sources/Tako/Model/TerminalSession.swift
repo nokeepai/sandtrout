@@ -191,6 +191,8 @@ final class TerminalSession: ObservableObject, Identifiable {
     /// again without a new one (a background task ending, a restart on the same conversation),
     /// and Sumi shouldn't hear the old one twice.
     private(set) var replyCount = 0
+    /// The reply the user said needs no answer, by its count (SessionStore+Groups).
+    var settledReply: Int? { willSet { objectWillChange.send() } }
     /// Commands it sent to the background and hasn't heard back from, by task id (BackgroundJobs).
     var backgroundJobs: [String: BackgroundJob] = [:]
     /// Its last prompt, report and edit with their times (AgentFacts).

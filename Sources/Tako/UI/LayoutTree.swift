@@ -451,6 +451,15 @@ extension LayoutTree {
 
 /// Saved per layout mode, so split and grid each keep their own arrangement.
 enum LayoutTreeStore {
+    /// Each group keeps an arrangement of its own, beside the one of every session.
+    static func key(_ mode: LayoutMode, group: UUID?) -> String {
+        mode.rawValue + (group.map { "." + $0.uuidString } ?? "")
+    }
+
+    static func forget(group: UUID) {
+        for mode in LayoutMode.allCases { UserDefaults.standard.removeObject(forKey: "layoutTree." + key(mode, group: group)) }
+    }
+
     static func load(_ key: String) -> LayoutTree? {
         guard let data = UserDefaults.standard.data(forKey: "layoutTree." + key) else { return nil }
         return try? JSONDecoder().decode(LayoutTree.self, from: data)

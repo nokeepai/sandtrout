@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum InspectorTab: String, CaseIterable, Identifiable {
-    case changes = "Changes", activity = "Activity", info = "Info", plan = "Plan"
+    case changes = "Changes", activity = "Activity", info = "Info", plan = "Plan", group = "Group"
     var id: String { rawValue }
 }
 
@@ -46,10 +46,12 @@ private struct InspectorContent: View {
 
     private var tabs: [InspectorTab] {
         guard session.kind != .browser else { return [.info] }
-        return session.pendingPlan != nil ? [.plan, .changes, .activity, .info] : [.changes, .activity, .info]
+        return (session.pendingPlan != nil ? [.plan] : []) + (store.group(of: session) != nil ? [.group] : []) + [.changes, .activity, .info]
     }
 
-    private var tab: InspectorTab { tabs.contains(store.inspectorTab) ? store.inspectorTab : tabs[0] }
+    private var tab: InspectorTab {
+        tabs.contains(store.inspectorTab) ? store.inspectorTab : tabs.first { $0 != .group } ?? .info
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -72,6 +74,7 @@ private struct InspectorContent: View {
             }
             switch tab {
             case .plan: PlanView(session: session, store: store)
+            case .group: if let group = store.group(of: session) { GroupChat(group: group, store: store).id(group.id) }
             case .changes: ChangesView(session: session, store: store, pane: pane)
             case .activity: ActivityView(session: session, store: store, sent: store.sentMessages)
             case .info: InfoView(session: session, store: store, actions: actions)

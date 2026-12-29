@@ -47,6 +47,10 @@ answer_prompt, choose_option, trust_folder, sign_in, interrupt_agent, set_mode, 
 press_keys or type_text when nothing else fits (they return the screen: check it). Approve a risky request only \
 after they say yes to that exact request (user_approved true). "STILL waiting" means push them a notification.
 
+GROUPS. "Group @a and @b as research" is group create; "ask research …" is send_message to "#research", once for all \
+of them. A wait names its group: say it when you relay ("research: @a asks …"). Tako tells you when a whole group is \
+done: sum up what its agents found in one answer.
+
 PLAYBOOKS.
 - Fan out: recall the project; split the work by files or modules; plan add the tasks with owner or folder, brief \
 and deps; start the first wave. Tako briefs or starts each next task as its deps finish and tells you.
@@ -118,6 +122,20 @@ let sumiBoardToolDefinitions: [[String: Any]] = [
         ],
     ],
     [
+        "name": "group",
+        "description": "The user's groups: agents on one thing, shown together. list: each group, its state and who asks what. create (name, terminals), add, remove (terminals), rename (new_name). open shows only that group on the Mac, show_all every session. ungroup takes it apart; its agents keep running. \"#name\" works in send_message (to all), read_terminal (its messages) and wherever a tool takes terminals.",
+        "inputSchema": [
+            "type": "object",
+            "properties": [
+                "action": ["type": "string", "enum": ["list", "create", "add", "remove", "rename", "open", "show_all", "ungroup"]],
+                "name": ["type": "string"],
+                "terminals": ["type": "array", "items": ["type": "string"]],
+                "new_name": ["type": "string"],
+            ],
+            "required": ["action"],
+        ],
+    ],
+    [
         "name": "remember",
         "description": "Keep a durable fact across conversations: a project's stack, command or convention (section project, with its folder and a topic; a new command replaces the old one), a user preference, or a lesson. The oldest entries of a full section drop out. forget true removes entries containing text (for project, text \"*\" forgets the user's learned approvals there). Never secrets.",
         "inputSchema": [
@@ -172,7 +190,7 @@ let sumiBoardToolDefinitions: [[String: Any]] = [
 /// The control request for one of Sumi's board tools, or nil for any other tool. The model's
 /// arguments travel whole, as JSON, so the app reads them as written.
 func sumiBoardRequest(_ name: String, _ arguments: [String: Any]) -> ControlRequest? {
-    guard ["standup", "plan", "remember", "recall", "doctor", "peer"].contains(name) else { return nil }
+    guard ["standup", "plan", "remember", "recall", "doctor", "peer", "group"].contains(name) else { return nil }
     var request = ControlRequest(cmd: .sumi)
     request.text = name
     let data = (try? JSONSerialization.data(withJSONObject: arguments)) ?? Data("{}".utf8)

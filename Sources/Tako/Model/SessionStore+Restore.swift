@@ -120,6 +120,7 @@ extension SessionStore {
         restoration.load(prepareToRestore(saved), unreadable: saved.unreadable)
         restoration.hidesSessions = saved.missing + closed.missing > 0
         reserveSavedLabels()
+        loadGroups()
         keepBackups(sessionsMissing: saved.missing, closedMissing: closed.missing)
         readSavedMessages()
     }

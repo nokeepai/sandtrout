@@ -41,7 +41,10 @@ extension SessionStore {
             let name = raw.trimmingCharacters(in: .whitespaces)
             guard !name.isEmpty else { continue }
             let pattern = name.hasPrefix("@") ? String(name.dropFirst()).lowercased() : name.lowercased()
-            if pattern == "all" || pattern == "*" {
+            if name.hasPrefix("#") {
+                guard let group = group(named: name) else { unknown.append(raw); continue }
+                members(of: group).forEach(add)
+            } else if pattern == "all" || pattern == "*" {
                 orderedSessions.filter { $0.kind.isAgent && !$0.isSumi && !$0.isChromeHelper }.forEach(add)
             } else if pattern.contains("*") || pattern.contains("?") {
                 let matches = orderedSessions.filter { !$0.isSumi && !$0.isChromeHelper && fnmatch(pattern, $0.label, 0) == 0 }

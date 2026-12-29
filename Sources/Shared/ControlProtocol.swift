@@ -177,11 +177,13 @@ struct SessionInfo: Codable, Equatable {
     var subagents: Int? = nil
     /// Files and globs this agent claimed on its project's team board.
     var claims: [String]? = nil
+    /// The user's group it is in, as send_message takes it: "#research".
+    var group: String? = nil
 
     /// `sumi` keeps its old wire name, so an `ht` from before the rename still reads it.
     enum CodingKeys: String, CodingKey {
         case id, label, kind, state, stateDetail, summary, title, cwd, command, ports, unread, agentSessionId
-        case labelSource, activity, project, branch, conflicts, asleep, delegation, detached, subagents, claims
+        case labelSource, activity, project, branch, conflicts, asleep, delegation, detached, subagents, claims, group
         case sumi = "organizer"
     }
 }

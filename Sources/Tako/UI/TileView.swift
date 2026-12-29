@@ -383,8 +383,11 @@ struct TileHeaderSnapshot: Equatable {
     let cloudMark: String?
     let cloudBadge: CloudSessionStatus?
     let moveIssue: CloudMoveIssue?
+    /// Its group's name, while the canvas shows every session.
+    let group: String?
 
     @MainActor init(session: TerminalSession) {
+        group = session.store.flatMap { $0.openGroupID == nil ? $0.group(of: session)?.name : nil }
         overlap = session.overlapBadge
         delegation = session.delegation?.help
         cloudMark = session.cloudMark
@@ -453,6 +456,7 @@ struct TileHeader: View {
                 .truncationMode(.middle)
                 .layoutPriority(1)
                 .help(snapshot.label)
+            if let group = snapshot.group, !compact { Tag(text: group).help("In the group \(group)") }
             if let badge = snapshot.cloudBadge { CloudSessionBadge(status: badge, compact: compact) }
             if !compact, let summary = snapshot.summary {
                 Text(summary)

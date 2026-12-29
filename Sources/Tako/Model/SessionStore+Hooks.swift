@@ -301,6 +301,7 @@ extension SessionStore {
             if session.runningSubagents.isEmpty, session.state == .idle {
                 reportToSumi(session, from: .working)
                 markFinished(session)
+                if let group = finishedGroup(session) { announceFinish(of: group, last: session) }
                 delegatedTurnSettled(session)
                 agentToolsStateChanged(session)
                 if !session.spec.isSubagent { onStatusChange?() }

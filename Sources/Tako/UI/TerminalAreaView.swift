@@ -39,6 +39,8 @@ final class TerminalAreaView: NSView {
     }
     /// One arrangement per multi-tile layout, saved between launches.
     private var trees: [LayoutMode: LayoutTree] = [:]
+    /// Whose arrangement `trees` is: a group's, or that of every session.
+    private var group: UUID?
     private var handles: [DividerHandle] = []
 
     var onSelectTile: ((UUID) -> Void)?
@@ -84,7 +86,13 @@ final class TerminalAreaView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         addSubview(emptyState)
-        for mode in [LayoutMode.split, .grid] { trees[mode] = LayoutTreeStore.load(mode.rawValue) ?? LayoutTree() }
+        loadTrees()
+    }
+
+    private func loadTrees() {
+        for mode in [LayoutMode.split, .grid] {
+            trees[mode] = LayoutTreeStore.load(LayoutTreeStore.key(mode, group: group)) ?? LayoutTree()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("not supported") }
@@ -127,19 +135,24 @@ final class TerminalAreaView: NSView {
 
     /// Shows `visible` in `mode`, focusing `focused`. `takeFocus` moves keyboard focus into the
     /// focused terminal; status-driven refreshes pass false so they never steal it from a field.
-    func apply(mode: LayoutMode, visible: [UUID], focused: UUID?, takeFocus: Bool = true) {
+    func apply(mode: LayoutMode, visible: [UUID], focused: UUID?, group: UUID? = nil, takeFocus: Bool = true) {
+        let regrouped = group != self.group
+        if regrouped {
+            self.group = group
+            loadTrees()
+        }
         // Normalize first: stale IDs and duplicates must not force layout on every status poll.
         let requested = Self.visibleIDs(visible, mounted: Set(tiles.keys))
         // The store receives the new order on drop. Polls during the gesture must retain the
         // order already shown by the moving tiles.
-        let preservesDrag = drag != nil && mode == self.mode && Set(requested) == Set(visibleOrder)
+        let preservesDrag = drag != nil && !regrouped && mode == self.mode && Set(requested) == Set(visibleOrder)
         let nextVisible = preservesDrag ? visibleOrder : requested
         if !preservesDrag, let drag {
             tiles[drag.id]?.setLifted(false)
             clearDragChrome()
             self.drag = nil
         }
-        let changed = mode != self.mode || nextVisible != visibleOrder
+        let changed = regrouped || mode != self.mode || nextVisible != visibleOrder
         self.mode = mode
         visibleOrder = nextVisible
         let visibleSet = Set(visibleOrder)
@@ -203,7 +216,7 @@ final class TerminalAreaView: NSView {
         guard var tree = trees[mode] else { return }
         tree.reset(in: tileArea)
         trees[mode] = tree
-        LayoutTreeStore.save(tree, mode.rawValue)
+        LayoutTreeStore.save(tree, LayoutTreeStore.key(mode, group: group))
         animateToLayout()
     }
 
@@ -211,8 +224,10 @@ final class TerminalAreaView: NSView {
     /// Frames follow on the next layout pass, once the store has shown exactly these tiles.
     func setTree(_ root: LayoutNode, for mode: LayoutMode) {
         let tree = LayoutTree(root: root, customized: true)
+        // Meant for every session, also while a group is still showing.
+        if group != nil { group = nil; loadTrees() }
         trees[mode] = tree
-        LayoutTreeStore.save(tree, mode.rawValue)
+        LayoutTreeStore.save(tree, LayoutTreeStore.key(mode, group: group))
         needsLayout = true
     }
 
@@ -254,7 +269,7 @@ final class TerminalAreaView: NSView {
         tree.reconcile(visible: visibleOrder, in: tileArea)
         if tree != before {
             trees[mode] = tree
-            LayoutTreeStore.save(tree, mode.rawValue)
+            LayoutTreeStore.save(tree, LayoutTreeStore.key(mode, group: group))
         }
         return tree.frames(in: tileArea)
     }
@@ -311,7 +326,7 @@ final class TerminalAreaView: NSView {
     }
 
     private func saveTree() {
-        if let tree = trees[mode] { LayoutTreeStore.save(tree, mode.rawValue) }
+        if let tree = trees[mode] { LayoutTreeStore.save(tree, LayoutTreeStore.key(mode, group: group)) }
     }
 
     // MARK: - Drag to rearrange

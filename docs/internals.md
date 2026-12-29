@@ -30,6 +30,7 @@ ht new claude --cwd ~/Code/app --worktree --task "fix the flaky auth test"
 ht new server @web -- pnpm dev                  # also: codex, shell
 ht new browser @docs -- localhost:3000          # a browser session
 ht send @api "users.name is now display_name"   # message an agent
+ht send "#research" "compare notes"              # message everyone in a group
 ht approve @api   ·   ht always @api   ·   ht deny @api "use a migration instead"
 ht read @web -n 50                              # recent output
 ht heavy -- xcodebuild test                     # wait for a heavy-job slot, then run

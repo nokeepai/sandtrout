@@ -528,6 +528,7 @@ extension SessionStore {
             text = "[request \(id)] " + text + " (answer_prompt)"
             if let precedent = approvalPrecedent(session) { text += " · " + precedent }
         }
+        if let group = group(of: session) { text += " · in group \(group.address)" }
         return text.split(whereSeparator: \.isNewline).joined(separator: " ")
     }
 

@@ -136,7 +136,7 @@ private let toolDefinitions: [[String: Any]] = [
         "inputSchema": [
             "type": "object",
             "properties": [
-                "to": ["type": "string", "description": "Label, e.g. \"@api\""],
+                "to": ["type": "string", "description": "Label, e.g. \"@api\", or your group, e.g. \"#research\": all its agents get it, and read_terminal shows its messages"],
                 "message": ["type": "string"],
             ],
             "required": ["to", "message"],
@@ -801,6 +801,7 @@ func describeSessions(_ sessions: [SessionInfo], selfID: String?) -> String {
         if let count = info.subagents { line += " (\(count) subagent\(count == 1 ? "" : "s") running)" }
         if let handling = info.delegation { line += " (sumi handling: \(handling))" }
         if info.detached == true { line += " (in its own window)" }
+        if let group = info.group { line += " in \(group)" }
         if info.id == selfID { line += " ← you" }
         if !info.ports.isEmpty { line += " ports " + info.ports.map { ":\($0)" }.joined(separator: " ") }
         line += " · " + info.cwd

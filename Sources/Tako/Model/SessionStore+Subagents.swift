@@ -80,6 +80,7 @@ extension SessionStore {
         }
         session.spec.show = show
         session.spec.minimized = nil
+        if show == .subagent { removeFromGroup(session) }
         if show == .terminal {
             (session.surface as? TerminalSurfaceView)?.reportsUnfocused = false
             onSurfaceChange?(session)

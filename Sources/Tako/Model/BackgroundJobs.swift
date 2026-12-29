@@ -61,6 +61,7 @@ extension SessionStore {
         guard let job = ownJob(session, now: now) else {
             session.backgroundJobs = [:]
             reportToSumi(session, from: .working)
+            if let group = finishedGroup(session) { announceFinish(of: group, last: session) }
             return
         }
         guard sumi != nil, sumiFollows(session) || isPhoneModeOn else { return }

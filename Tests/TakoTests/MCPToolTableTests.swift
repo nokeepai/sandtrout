@@ -16,7 +16,7 @@ final class MCPToolTableTests: XCTestCase {
             "worker instructions": (mcpInstructions(selfLabel: "alpha", me: nil, heavyCommand: "ht heavy --").utf8.count, 1_500),
             "browser tools": (try bytes(browser), 13_600),
             "browser instructions": (BrowserToolList.instructions.utf8.count, 400),
-            "sumi tools": (try bytes(sumi), 26_500),
+            "sumi tools": (try bytes(sumi), 27_400),
         ]
         for (name, (size, budget)) in sizes.sorted(by: { $0.key < $1.key }) {
             print("tool list size: \(name) \(size) bytes (budget \(budget))")

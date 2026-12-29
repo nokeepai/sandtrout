@@ -134,6 +134,7 @@ struct BridgeScope {
             var info = info
             info.conflicts = nil
             info.claims = nil
+            info.group = nil
             info.delegation = nil
             // Its own numbers, not those they have on the Mac.
             let onBox = visible.first { $0.id.uuidString == info.id }?.boxPorts.map(\.remote) ?? []

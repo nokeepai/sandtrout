@@ -98,6 +98,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         SessionActions(
             newSession: { [weak self] in self?.presentNewSession() },
             rename: { [weak self] in self?.presentRename($0) },
+            newGroup: { [weak self] session in
+                self?.askGroupName("New Group", confirm: "Create", value: session.git?.project ?? "") {
+                    self?.store.createGroup($0, of: [session])
+                }
+            },
+            renameGroup: { [weak self] group in
+                self?.askGroupName("Rename “\(group.name)”", confirm: "Rename", value: group.name) {
+                    self?.store.renameGroup(group.id, to: $0)
+                }
+            },
+            showGroupChat: { [weak self] group in
+                guard let self, let front = self.store.cardOrder(of: group).last else { return }
+                self.showInspector(for: front, tab: .group)
+            },
             releaseLabel: { [weak self] in self?.store.releaseLabel($0) },
             restart: { [weak self] in self?.confirmRestart($0) },
             close: { [weak self] in self?.confirmClose($0) },
@@ -408,7 +422,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func arrange(takeFocus: Bool) {
         if terminalArea.awaitsTiles != store.restoration.isUnderWay { terminalArea.awaitsTiles = store.restoration.isUnderWay }
-        terminalArea.apply(mode: store.layout, visible: store.visibleIDs, focused: store.selectedID, takeFocus: takeFocus)
+        terminalArea.apply(mode: store.layout, visible: store.visibleIDs, focused: store.selectedID,
+                           group: store.canvasGroup, takeFocus: takeFocus)
         updateShelfButton()
         terminalArea.refreshAttention()
         updateTitle()
@@ -713,6 +728,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             self?.store.rename(session, to: field.stringValue)
         }
         present(alert, then: finish)
+    }
+
+    private func askGroupName(_ title: String, confirm: String, value: String, then name: @escaping (String) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = "Drag other agents onto its cards to add them. Sumi and its agents write to it by this name."
+        let field = NSTextField(string: value)
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: confirm)
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        present(alert) { response in
+            guard response == .alertFirstButtonReturn, SessionGroup.address(field.stringValue).count > 1 else { return }
+            name(field.stringValue)
+        }
     }
 
     /// Closing something that holds work asks first, on the agent itself; anything else just closes.

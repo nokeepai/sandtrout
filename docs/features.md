@@ -15,6 +15,15 @@ The full tour. The short version is in the [README](../README.md); how it works 
 - **What the Mac is spending.** The machine button at the end of the sidebar's footer shows Tako's own memory and its trend, the browser, the agents' total with the top three, memory pressure, MCP helpers, and processes Tako started that nothing owns any more, with Stop and *Run Doctor*. It turns into a gold *Tako N GB* tag when Tako itself gets heavy.
 - **Shapes, not just colors.** Each state has its own symbol (a half-filled ring for working, `!` for needs you, a check for done, an octagon for failed, a moon for asleep), so the sidebar reads without color.
 
+## Groups
+Put agents that work on one thing together, say a Claude and an Antigravity agent on the same research.
+- **Form one** by dragging an agent's card onto another's, with right-click → *Add to Group* → *New Group…*, or by telling Sumi (*"group @a and @b as research"*). An agent is in one group at a time. Drag more cards onto the group to add them.
+- **A deck in the sidebar.** The group's cards sit stacked. The one that asks you something comes to the front with its question and answers, oldest first, and the group turns gold. When every agent is done the whole group turns green. An agent that ends its turn on a question in plain words counts as asking: *Reply*, or *No Reply Needed*.
+- **Click it to see only the group.** Focus and split work inside it, and it keeps its own tile arrangement. Click a session in no group and you see only the ones in no group. The two never mix, except behind the grid button: it shows every session, each tile tagged with its group.
+- **Its agents talk to each other.** `send_message` to `#research` reaches everyone in the group, and `read_terminal` on `#research` shows what was said. The inspector's *Group* tab is the same conversation, with a box to write to all of them; ⌘P takes `#research your message`.
+- **On your phone,** Sumi names the group with each question, passes your words to all of it, and tells you when the whole group is done.
+- **Take it apart** with right-click on the group → *Ungroup*. Its agents keep running, back under their projects.
+
 ## Start agents the way you want
 - **Quick Ask from anywhere.** ⌃⌥Space in any app opens a floating task field; Return starts an agent on it in its own worktree without leaving what you were doing. Drop files or images on any message field to attach them.
 - **Several agents on one task.** The sidebar composer can hand a task to Claude, Codex, or several of each at once. Each gets its own worktree and a *Racing* tag; compare their results side by side in the grid, then right-click the best one → *Pick This One* to commit and merge its branch and close the others (their branches stay).
@@ -124,7 +133,7 @@ Every agent started in Tako gets a `tako` MCP server (tools `mcp__tako__*`; answ
 | Tool | What it does |
 |---|---|
 | `list_terminals` | Who's doing what: state, summary, ports, branch |
-| `send_message` | Message another agent by `@label` (at most 8000 characters; send a file's path for more) |
+| `send_message` | Message another agent by `@label`, or everyone in its group by `#name` (at most 8000 characters; send a file's path for more) |
 | `read_terminal` | Read an agent's or server's output, e.g. dev-server logs |
 | `set_status` | Post a one-line status to its card |
 | `rename_terminal` | Rename itself as the work changes (`@auth-refactor` → `@fix-login`); old names keep working |
@@ -138,7 +147,7 @@ Every agent started in Tako gets a `tako` MCP server (tools `mcp__tako__*`; answ
 | `notify_user` | A macOS notification mid-turn, for something you should see now (rate-limited per agent) |
 | `task_result` | How an agent's task ended (done, blocked, or a question), a summary and the tests it ran, when its brief asks for it. It goes back with the task's result |
 
-Sumi gets these plus its own: `standup`, `plan`, `remember` / `recall`, `arrange_view`, `save_layout` / `restore_layout`, `detach_terminals`, `watch_terminal`, `session_history`, `reopen_session`, `handle_waiting` / `stop_handling` / `answer_prompt`, `choose_option`, `trust_folder`, `sign_in`, `interrupt_agent`, `phone_mode`, `machine_status`, `set_policy`, and `close_terminal` (you confirm each close, and an agent that is busy or has unsaved work closes only on your word).
+Sumi gets these plus its own: `standup`, `plan`, `remember` / `recall`, `group`, `arrange_view`, `save_layout` / `restore_layout`, `detach_terminals`, `watch_terminal`, `session_history`, `reopen_session`, `handle_waiting` / `stop_handling` / `answer_prompt`, `choose_option`, `trust_folder`, `sign_in`, `interrupt_agent`, `phone_mode`, `machine_status`, `set_policy`, and `close_terminal` (you confirm each close, and an agent that is busy or has unsaved work closes only on your word).
 
 Claude sessions are launched as `claude --name <label>`, so Claude's built-in cross-session messaging (`SendMessage`, `@mentions`) uses the same names. Messages wait until the receiving agent is at an empty prompt. They're never typed into a dialog or into something you're halfway through writing. Optional (App menu): deliver messages through Claude's **channels** API instead of typing.
 

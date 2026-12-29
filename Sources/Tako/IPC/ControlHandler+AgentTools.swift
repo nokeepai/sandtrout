@@ -19,6 +19,7 @@ extension ControlHandler {
     func listedInfo(_ session: TerminalSession) -> SessionInfo {
         var info = session.info()
         info.claims = store.claims(of: session)
+        info.group = store.group(of: session)?.address
         return info
     }
 
