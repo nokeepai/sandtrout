@@ -107,13 +107,18 @@ ht send @api-contracts "Share the test results with #refresh"
 
 ## How it compares
 
-| Tool | How you organize work | How you stay involved |
-| --- | --- | --- |
-| **[Tako](docs/features.md)** | Ask Sumi to split a task across Claude Code, Codex and Antigravity. Agents can message each other by name or group. | Approve commands on your Mac or answer Sumi from your phone through Claude Code Remote Control. |
-| [Conductor](https://www.conductor.build/) | Run agents in isolated cloud workspaces. | Share a workspace link so teammates can join and prompt agents together. |
-| [Emdash Classic](https://github.com/generalaction/emdash) | Run agents in separate Git worktrees locally or over SSH. | Review diffs and open pull requests in the desktop app. |
-| [cmux](https://github.com/manaflow-ai/cmux) | Arrange terminals and browser panes in workspaces. | Follow sidebar notifications and script the browser from the CLI. |
-| [Claude Squad](https://github.com/smtg-ai/claude-squad) | Pair each agent’s tmux session with a Git worktree. | Switch sessions and review changes from the terminal. |
+| Feature | **[Tako](docs/features.md#groups)** | [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/README.md) | [Cursor](https://cursor.com/changelog/2-4) | [Conductor](https://www.conductor.build/docs/api/mcp) | [Claude Code](https://code.claude.com/docs/en/agent-teams) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Run agents in parallel | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Delegate tasks | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Control from your phone | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Run Claude Code, Codex and Antigravity | ✅ | ✅ | — | — | — |
+| Direct messages between peer agents | ✅ | — | — | — | ✅ |
+| Message a whole group by `#name` | ✅ | — | — | — | — |
+
+<sub>✅ Documented support · — Couldn’t verify in the linked docs</sub>
+
+<sub>Tako Phone Mode uses Claude Code. Claude Code agent teams are experimental.</sub>
 
 ## What runs where
 
