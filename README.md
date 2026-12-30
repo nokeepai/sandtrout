@@ -1,150 +1,136 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.jpg">
-    <img src="docs/images/banner-light.jpg" alt="A clear glass octopus in front of an arched window, holding up a small cloud" width="100%">
+    <img src="docs/images/banner-light.jpg" alt="A clear glass octopus in front of an arched window, holding up a small cloud" width="510">
   </picture>
 </p>
 
 <h1 align="center">Tako</h1>
 
 <p align="center">
-  <b>Know which agent needs you.</b><br>
-  Run Claude Code, Codex and Antigravity side by side on your Mac.<br>
-  Tako watches them all, and shows you the one that’s waiting.
+  <strong>Run Claude Code, Codex and Antigravity together on your Mac.</strong><br>
+  Your agents can compare notes in a group. When they need you, reply from your phone.
 </p>
 
 <p align="center">
-  <a href="https://nokeep.ai/tako">Website</a> ·
+  <img src="docs/images/platform.svg" alt="macOS 15+, Swift, libghostty, MIT license">
+</p>
+
+<p align="center">
+  <a href="docs/images/tako-demo.mp4">Watch demo</a> ·
   <a href="#install">Install</a> ·
-  <a href="docs/features.md">Everything it does</a> ·
+  <a href="#try-a-swarm">Try a swarm</a> ·
+  <a href="#how-it-compares">Compare</a> ·
+  <a href="docs/features.md">Features</a> ·
   <a href="docs/internals.md">Internals</a> ·
-  <a href="#how-it-compares">Compare</a>
+  <a href="https://nokeep.ai/tako">Website</a>
 </p>
 
-<p align="center">
-  <img src="docs/images/workspace.png" alt="Tako: three agents in a grid. One waits on an approval with Allow and Deny on its card and a Sumi tag, since its prompts are handed to Sumi; one has finished and is ready for review; a dev server is listed in the sidebar, and the inspector is open" width="100%">
-</p>
+[![Watch the 32-second Tako demo. Sumi splits a task across three agents, who share updates and ask for a decision on your phone.](docs/images/tako-demo.jpg)](docs/images/tako-demo.mp4)
 
-Running five agents isn't hard. Keeping track of them is: which one is stuck on a question, which one finished, which two are about to edit the same file.
+<p align="center"><a href="docs/images/tako-demo.mp4"><strong>Watch the demo · 32 seconds</strong></a></p>
 
-Tako runs the real `claude`, `codex` and `agy` in real terminals, with the settings, skills, MCP servers and logins you already have. Around them it adds what a terminal can't: every agent's state at a glance, answers in one click, and the changes ready to review.
-
-Free, open source, and made by [nokeep](https://nokeep.ai). **蛸 (tako)** is Japanese for octopus.
-
-## From task to merge
-
-**Hand it over.** Tell **Sumi**, an agent that runs your other agents, what you want: *"Split the orders feature across two agents"*, *"When @api is done, tell @web"*. It starts them, connects their work and answers routine questions when you ask it to. Pushes, deploys, deletes and anything with secrets still come to you.
-
-**Answer in one click.** When an agent wants to run something, the exact command appears on its card with **Allow · Always · Deny**. Answer there, from the notification, or with `ht approve @api` in any shell.
-
-**Keep working.** Hidden agents drop to background speed, idle ones can sleep until you message them, and big builds wait their turn, so your Mac stays quick.
-
-**Check the work.** Read the diff for a branch, or for a single turn. Comment on lines, undo just that turn, then commit, open a pull request and merge.
-
-**Go past your Mac.** Move an agent to a cloud box on your own [boat.dev](https://boat.dev) account and bring it back later, with its unsaved work. It's off until you set it up, with a daily limit you choose ($1 to start).
-
-<p align="center">
-  <img src="docs/images/panels.png" alt="Three panels: the sidebar with each agent's state and an inline approval; the inspector's Activity tab with a recap and timeline; and its Info tab with tasks, usage and actions" width="100%">
-</p>
-
-## Everything within reach
-
-| | |
-|---|---|
-| **All your accounts** | Add each Claude and Codex account and see what's left on it. When one runs out, carry on with another. |
-| **A browser for every agent** | Real Chromium beside the terminal, one per agent. It clicks, types, takes screenshots and reads the console while you watch, and you can take over. Your everyday Chrome stays out of it unless you say so. |
-| **A copy of the code each** | Every agent can work on its own branch in its own folder. |
-| **Agents that talk** | They message each other by name, share a board, and hand over what they finished. |
-| **Your phone** | Step away and routine requests carry on. Questions and risky ones reach you in the Claude app. |
-| **One shortcut** | **⌃⌥Space** in any app: type a task, and an agent starts on it. |
-| **Native and quick** | Swift and AppKit, with terminals drawn by Ghostty's own Metal engine. Your Ghostty config just works. |
-
-The [full tour](docs/features.md) covers all of it.
-
-## Private by design
-
-- **No account, no tracking, no server of ours.** Your agents talk to their own makers, as they do in any terminal.
-- **Your Claude Code and Codex settings stay as they are.** Tako adds its hooks and tools each time it starts an agent. Antigravity only reads tools from its own config file, so Tako adds two entries there, which do nothing outside Tako. [How that works](docs/internals.md#nothing-global-is-modified).
-- **Agents can't approve each other.** Tako tells you and your agents apart by what macOS says about the process, not by what it claims. [The security model](docs/internals.md#security-model), and its limits.
-- **The cloud is your choice.** Code on a box can read what you send there. Tako asks before it copies env files, and never copies Claude's sign-in from your Mac.
+Tako runs the `claude`, `codex` and `agy` commands you already use, with your logins, skills and MCP servers. It’s a native macOS app built with Swift, AppKit and Ghostty’s terminal engine. Free and open source under the [MIT license](LICENSE).
 
 ## Install
 
-There's no download yet, so you build it from source. You need macOS 15 or later, Xcode 16 or later, and [Homebrew](https://brew.sh).
+To build Tako from source, you’ll need macOS 15 or later, Xcode 16 or later and [Homebrew](https://brew.sh). Install and sign in to at least one of [Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex) or [Antigravity](https://antigravity.google). Browser control also requires Node.js.
 
 ```sh
 brew install xcodegen zig@0.15
-git clone https://github.com/nokeepai/tako && cd tako
-scripts/build-ghosttykit.sh   # once: builds the terminal engine
-scripts/install.sh            # builds Tako, puts it in Applications and opens it
+git clone https://github.com/nokeepai/tako
+cd tako
+scripts/build-ghosttykit.sh   # Build the terminal engine once
+scripts/install.sh            # Install Tako in Applications and open it
 ```
 
-You also need at least one of [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex](https://github.com/openai/codex) and [Antigravity](https://antigravity.google) (`agy`), installed and signed in. Agents' browsers need Node.js.
+## Try a swarm
 
-### Your first minute
+Press **⌃⌘O** to open **Sumi**. Give it one job and tell it which parts can run in parallel.
 
-1. Type a task into *Ask a new agent…* and press Return. The agent gets a name and its own copy of the code.
-2. When its card turns amber, it needs you. Press **Allow**, or **⌘J** to jump there.
-3. When it says ***Review +n −m***, press **⌥⌘R** to read the changes, comment, commit or merge.
+> Start three agents in separate worktrees and group them in #refresh. Have one polish the layout, one update navigation and one check the API. Have a fourth agent write the release notes once the API checks pass.
 
-Or do it from any shell (Tako menu ▸ *Use ht in Your Shell…*):
+<p align="center">
+  <img src="docs/images/sumi-plan-board.png" width="380" alt="Sumi’s plan for the workspace refresh. Layout and navigation are done. API checks are running and release notes are waiting.">
+</p>
+
+**Follow the conversation.** Open the **Group** tab to see what the agents tell each other. Send a message to `#refresh` for everyone, or ask `@api-contracts` directly which checks are still running.
+
+**Make your own group.** Drag one agent onto another. **⌘-click** a second group to see both side by side.
+
+## Know which agent needs you
+
+![Three agents in Tako. The design agent is working, the API agent needs approval to run tests, and the navigation agent has finished.](docs/images/workspace.png)
+
+| In the sidebar | What you can do |
+| --- | --- |
+| **Working** | Follow the agent’s current task or switch to another group. |
+| **Needs you** | The group turns gold and the question comes to the front. Check the command and choose **Allow** or **Deny**. Press **⌘J** to jump to the agent. |
+| **Done** | The group turns green when everyone finishes. Press **⌥⌘R** to review changes, comment on a line or undo a turn. |
+
+## Step away with Phone Mode
+
+When Claude Code runs Sumi, turn on **Phone Mode** in the toolbar. Open the session in the Claude app on your phone through Claude Code Remote Control.
+
+<p align="center">
+  <img src="docs/images/phone-mode.png" width="300" alt="Phone Mode is on. Routine requests are allowed. Questions and risky requests come to you.">
+</p>
+
+**Tako automatically allows routine permission requests while Phone Mode is on.** Sumi sends you questions and higher-risk requests, including pushes and deploys. Reply to Sumi to send instructions back to the group.
+
+## More ways to work
+
+- **Give each agent a browser.** Watch the agent test its changes in Chromium and take over whenever you want. Each agent can also work on its own Git branch in a separate folder.
+- **Start a task from any app.** Press **⌃⌥Space**, type what you need and press Return.
+- **Review before merging.** Inspect a single turn or a whole branch, then commit, open a pull request and merge from Tako.
+
+<details>
+<summary><strong>Control agents from your shell</strong></summary>
+
+Choose <strong>Tako → Use ht in Your Shell…</strong> to enable the <code>ht</code> command. With an agent named <code>@api-contracts</code> running, try these commands.
 
 ```sh
-ht new claude --worktree --task "fix the flaky auth test"
-ht send @api "users.name is now display_name"
-ht approve @api
 ht ls
+ht send @api-contracts "Share the test results with #refresh"
 ```
 
-## Use nokeep's models
+</details>
 
-Claude Code agents in Tako can run on the [nokeep API](https://nokeep.ai/api) instead of a Claude plan. Save this as `.claude/settings.local.json` in a project, and every Claude agent you start there uses it:
+<details>
+<summary><strong>See the sidebar, activity timeline and agent details</strong></summary>
 
-```json
-{
-  "env": {
-    "ANTHROPIC_BASE_URL": "https://nokeep.ai",
-    "ANTHROPIC_AUTH_TOKEN": "your nokeep key",
-    "ANTHROPIC_API_KEY": "",
-    "ANTHROPIC_MODEL": "deepseek-v4.1-flash-1214-uncensored",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL": "deepseek-v4.1-flash-1214-uncensored",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL": "deepseek-v4.1-flash-1214-uncensored",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-v4.1-flash-1214-uncensored",
-    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1"
-  }
-}
-```
+![Tako’s sidebar, Activity tab and Info tab showing approvals, recent work and usage](docs/images/panels.png)
 
-Keep that file out of Git, since it holds your key. Don't pass it with `claude --settings`: that replaces the settings Tako adds, and the agent's state stops updating. This works for Claude Code agents only for now. More in the [Claude Code guide](https://nokeep.ai/claude-code-api).
+</details>
+
+[Explore all features](docs/features.md) · [Use nokeep models with Claude Code](https://nokeep.ai/claude-code-api)
 
 ## How it compares
 
-There are three kinds of tools for running agents in parallel. Tako takes the best of each:
+| Tool | How you organize work | How you stay involved |
+| --- | --- | --- |
+| **[Tako](docs/features.md)** | Ask Sumi to split a task across Claude Code, Codex and Antigravity. Agents can message each other by name or group. | Approve commands on your Mac or answer Sumi from your phone through Claude Code Remote Control. |
+| [Conductor](https://www.conductor.build/) | Run agents in isolated cloud workspaces. | Share a workspace link so teammates can join and prompt agents together. |
+| [Emdash Classic](https://github.com/generalaction/emdash) | Run agents in separate Git worktrees locally or over SSH. | Review diffs and open pull requests in the desktop app. |
+| [cmux](https://github.com/manaflow-ai/cmux) | Arrange terminals and browser panes in workspaces. | Follow sidebar notifications and script the browser from the CLI. |
+| [Claude Squad](https://github.com/smtg-ai/claude-squad) | Pair each agent’s tmux session with a Git worktree. | Switch sessions and review changes from the terminal. |
 
-| | **Tako** | tmux managers<br><sub>Claude Squad, dmux</sub> | Workspace apps<br><sub>Conductor, Emdash, Paradev</sub> | Agent terminals<br><sub>cmux</sub> |
-|---|:-:|:-:|:-:|:-:|
-| Real agent CLI in a real terminal (your config, skills, MCP) | ✅ | ✅ | ◐ often a chat UI | ✅ |
-| Native app, GPU terminal | ✅ Swift + libghostty | — terminal UI | ◐ mostly Electron | ✅ |
-| Live state from the agents' own hooks | ✅ | ◐ | ✅ | ✅ |
-| Approve the exact command from a card, notification or CLI | ✅ | ✗ | ◐ | ✅ |
-| A git worktree per agent | ✅ | ✅ | ✅ | ✗ |
-| Agents message each other by name and delegate subtasks | ✅ | ✗ | ◐ | ◐ |
-| A real browser per agent that you can watch and take over | ✅ | ✗ | ◐ | ✅ |
-| Diff review, line comments, PR, merge | ✅ | ◐ | ✅ | ◐ diff and comments |
-| Per-turn checkpoints with revert | ✅ | ✗ | ◐ | ◐ conversation only |
-| Several Claude and Codex accounts, move an agent across | ✅ | ✗ | ◐ Paradev | ◐ hosted router |
-| Open source | ✅ MIT | ✅ | ◐ varies | ✅ GPL |
+## What runs where
 
-<sub>✅ yes · ◐ partly, or only some tools in the group · ✗ not offered or not documented. Each tool's own README and site, as of December 2026. Something out of date? Open an issue and we'll fix it.</sub>
+Tako has no account system or analytics. Your agents still communicate with their providers. Cloud workspaces are optional and use your own [boat.dev](https://boat.dev) account.
 
-**When something else fits better.** On Linux or Windows, or living entirely in tmux over SSH: Claude Squad or Emdash. If you mostly use agents other than Claude Code, Codex and Antigravity (Gemini, Amp, OpenCode), the workspace apps cover more of them today. If you want agents in containers, look at Sculptor. Tako is for the person on a Mac running Claude Code, Codex and Antigravity hard, who wants one fast, native place to steer all of it.
+Tako adds hooks when it starts Claude Code and Codex. For Antigravity, it adds two entries to the agent’s config file. [Configuration details](docs/internals.md#nothing-global-is-modified) · [Security model](docs/internals.md#security-model)
 
 ## Contributing
 
-Issues, ideas and pull requests are welcome. Build with `scripts/run.sh`. Before you open a pull request, run the tests (`xcodebuild … test`) and `scripts/lint-design.sh`, which keeps the interface on one design system. Changes to how agents are launched or identified need tests, since that's the security boundary. [Internals](docs/internals.md) has the build commands and a map of the code.
+Issues, ideas and pull requests are welcome. Build with `scripts/run.sh`. Before opening a pull request, run the tests described in [Internals](docs/internals.md) and `scripts/lint-design.sh`. Include tests for changes to how agents are launched or identified.
 
 ## Credits
 
-Built on [libghostty](https://github.com/ghostty-org/ghostty) (MIT), [CefSwift](https://github.com/Rajaniraiyn/CefSwift) (MIT) and [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) (Apache-2.0). Made for Claude Code, Codex and Antigravity; not affiliated with Anthropic, OpenAI or Google.
+Built on [libghostty](https://github.com/ghostty-org/ghostty) (MIT), [CefSwift](https://github.com/Rajaniraiyn/CefSwift) (MIT) and [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) (Apache-2.0).
 
-[MIT license](LICENSE)
+Tako is independent of Anthropic, OpenAI and Google.
+
+---
+
+<p align="center"><strong>蛸</strong> (tako) is Japanese for octopus. Made by <a href="https://nokeep.ai">nokeep</a>.</p>
