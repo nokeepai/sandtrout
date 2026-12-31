@@ -19,11 +19,12 @@ jobs:
 
   check:
     needs: ghosttykit
-    runs-on: ${{ vars.MACOS_26_RUNNER || 'macos-26' }}
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Tools
@@ -45,7 +46,7 @@ jobs:
       - name: Restore Chromium
         uses: actions/cache/restore@v4
         with:
-          path: ~/Library/Caches/Tako/cef
+          path: ~/Library/Caches/Sandtrout/cef
           key: cef-${{ hashFiles('scripts/embed-cef.sh') }}
 
       - name: Design rules
@@ -54,7 +55,7 @@ jobs:
       - name: Build the app and tests
         run: |
           xcodegen generate
-          xcodebuild -project Tako.xcodeproj -scheme Tako -configuration Debug \
+          xcodebuild -project Sandtrout.xcodeproj -scheme Sandtrout -configuration Debug \
             -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO build-for-testing > build.log 2>&1 || true
           grep -E "error:|warning: .*Sources/|TEST BUILD (SUCCEEDED|FAILED)" build.log | sort -u || true
           grep -q "TEST BUILD SUCCEEDED" build.log
@@ -66,12 +67,12 @@ jobs:
           only=()
           while IFS= read -r file; do
             [ -f "$file" ] || continue
-            while IFS= read -r name; do only+=("-only-testing:TakoTests/$name"); done \
+            while IFS= read -r name; do only+=("-only-testing:SandtroutTests/$name"); done \
               < <(sed -nE 's/^.*class ([A-Za-z0-9_]+): *XCTestCase.*$/\1/p' "$file")
-          done < <(git diff --name-only "$base" HEAD -- Tests/TakoTests)
+          done < <(git diff --name-only "$base" HEAD -- Tests/SandtroutTests)
           if [ ${#only[@]} -eq 0 ]; then echo "no test files changed"; exit 0; fi
           printf '%s\n' "${only[@]}"
-          xcodebuild -project Tako.xcodeproj -scheme Tako -configuration Debug \
+          xcodebuild -project Sandtrout.xcodeproj -scheme Sandtrout -configuration Debug \
             -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO "${only[@]}" \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 60 \
             test-without-building > test.log 2>&1 || true

@@ -1,0 +1,29 @@
+# A user service: installed by server/install.sh, off until you enable it.
+[Unit]
+Description=Sandtrout server
+Documentation=https://github.com/nokeepai/sandtrout/blob/HEAD/docs/server-brain.md
+StartLimitIntervalSec=0
+# The unit's name before. Usually an alias of this one, and systemd then ignores the line. After an older
+# version's installer has put its own unit there, starting either one stops the other: they share one home.
+# rebrand:keep-start: the unit's name before
+Conflicts=tako-brain.service
+# rebrand:keep-end
+
+[Service]
+Type=notify
+ExecStart=%h/.local/share/trout-server/current/bin/trout-server serve
+Environment=TAKO_BRAIN_SYSTEMD=1
+Restart=always
+RestartSec=2
+# It has said why it can't run here, and trying again changes nothing.
+RestartPreventExitStatus=75
+WatchdogSec=60
+TimeoutStopSec=20
+UMask=0077
+# Stopping or upgrading the brain never ends an agent. tmux gets a scope of its own as well;
+# these two hold where systemd-run is missing.
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target

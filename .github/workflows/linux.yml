@@ -1,0 +1,27 @@
+name: linux
+
+# The server's scripts, tested where they run. No Mac, no secrets, no sign-in.
+on:
+  pull_request:
+    paths: ["scripts/dedicated/**", ".github/workflows/linux.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Test
+        run: scripts/dedicated/test.sh

@@ -1,0 +1,58 @@
+{
+  "phoneModeSince" : "2026-12-23T04:26:40Z",
+  "seats" : {
+    "00000000-0000-4000-8000-00000000000A" : {
+      "delegation" : {
+        "handled" : 0,
+        "note" : "n",
+        "reminders" : 0,
+        "scope" : {
+          "turn" : {
+
+          }
+        }
+      },
+      "facts" : {
+        "editedAt" : "2026-12-23T04:26:40Z",
+        "prompt" : {
+          "at" : "2026-12-23T04:26:40Z",
+          "text" : "p"
+        },
+        "report" : {
+          "at" : "2026-12-23T04:26:40Z",
+          "text" : "r"
+        }
+      },
+      "repeatWatch" : "again",
+      "watch" : "tell me",
+      "working" : true
+    }
+  },
+  "undelivered" : {
+    "asks" : [
+
+    ],
+    "dropped" : 0,
+    "entries" : [
+      {
+        "at" : "2026-12-23T04:26:40Z",
+        "event" : {
+          "facts" : [
+
+          ],
+          "kind" : {
+            "finished" : {
+              "_0" : "done"
+            }
+          },
+          "label" : "api"
+        },
+        "pace" : {
+          "soon" : {
+
+          }
+        }
+      }
+    ]
+  }
+}

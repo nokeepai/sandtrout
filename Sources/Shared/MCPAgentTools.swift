@@ -23,7 +23,7 @@ let agentToolDefinitions: [[String: Any]] = [
     ],
     [
         "name": "agent_changes",
-        "description": "An agent's work as Git sees it: folder, branch, commits since its base, changed files with +/− counts. scope uncommitted: only that. patch adds the diff (up to 12,000 characters); paths limits it. Omit terminal for your own.",
+        "description": "A maker's work as Git sees it: folder, branch, commits since its base, changed files with +/− counts. scope uncommitted: only that. patch adds the diff (up to 12,000 characters); paths limits it. Omit terminal for your own.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -36,7 +36,7 @@ let agentToolDefinitions: [[String: Any]] = [
     ],
     [
         "name": "team_board",
-        "description": "Board shared by this repo's agents. read: file claims, then recent notes, shortened (since: all after that number, in full). note: post a decision or API contract (text, up to 1,000 characters). claim: reserve paths (files, folders, globs; repo-relative) before editing; ones another agent holds are refused, and it is asked to release them. release: drop claims (paths, or all). Claims end when you exit or after minutes (default 120).",
+        "description": "Board shared by this repo's makers. read: file claims, then recent notes, shortened (since: all after that number, in full). note: post a decision or API contract (text, up to 1,000 characters). claim: reserve paths (files, folders, globs; repo-relative) before editing; ones another maker holds are refused, and it is asked to release them. release: drop claims (paths, or all). Claims end when you exit or after minutes (default 120).",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -80,7 +80,7 @@ let agentToolDefinitions: [[String: Any]] = [
     ],
     [
         "name": "task_result",
-        "description": "When a brief asks for it: say how your task ended, just before ending your turn. Tako adds branch and changed files.",
+        "description": "Say how your assigned task ended just before ending your turn. Identify your own edits in shared folders. Sandtrout adds branch details and lists changes for dedicated worktrees.",
         "inputSchema": [
             "type": "object",
             "properties": [
@@ -145,15 +145,15 @@ func agentToolRequest(_ name: String, _ arguments: [String: Any]) -> ControlRequ
     return req
 }
 
-/// How long the MCP server waits on Tako's reply, in seconds. Every request has a limit, so a call
-/// Tako lost can't hold an agent for good; each is longer than what Tako itself allows the work.
+/// How long the MCP server waits on Sandtrout's reply, in seconds. Every request has a limit, so a call
+/// Sandtrout lost can't hold an agent for good; each is longer than what Sandtrout itself allows the work.
 func agentToolSocketTimeout(_ request: ControlRequest) -> Int {
     switch request.cmd {
     case .wait: return min(max(request.timeout ?? agentWaitDefault, 1), agentWaitMax) + 15
-    // The user may be asked first, and Sumi may wait for agents to come up.
+    // The user may be asked first, and Naib may wait for agents to come up.
     case .new, .close: return agentWaitMax + 60
     case .act, .orphans: return 300
-    case .changes, .sumi, .history, .doctor, .machine: return 120
+    case .changes, .naib, .history, .doctor, .machine: return 120
     case .browser, .restart: return 60
     default: return 30
     }

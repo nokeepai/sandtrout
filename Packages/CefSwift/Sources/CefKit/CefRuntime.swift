@@ -401,7 +401,7 @@ public final class CefRuntime {
         updatePumpActivity()
     }
 
-    // MARK: Idle pump (Tako patch)
+    // MARK: Idle pump (Sandtrout patch)
 
     /// How long the message pump keeps its 30 Hz poll after the last browser
     /// closes (or after a creation request that never produced one) before
@@ -411,7 +411,7 @@ public final class CefRuntime {
     /// Whether the message pump is on its slow idle tick (no browsers).
     public var isPumpIdle: Bool { messagePump?.isIdle ?? false }
 
-    /// Tako patch: calls back about eight times a second while browsers exist, with how long a task
+    /// Sandtrout patch: calls back about eight times a second while browsers exist, with how long a task
     /// put in Chromium's UI queue has been waiting for its turn: 0 when it had it. A wait that
     /// grows means pages send more than Chromium can take.
     public func watchQueue(_ watcher: @escaping @MainActor (TimeInterval) -> Void) { messagePump?.onProbe = watcher }

@@ -10,21 +10,21 @@ enum SocketClientError: Error, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .connectFailed(let path): return "Tako isn't running (no socket at \(path))"
-        case .writeFailed: return "failed to write request to Tako"
-        case .emptyResponse: return "Tako closed the connection without replying"
-        case .timedOut(let seconds): return "Tako didn't answer within \(seconds) s"
+        case .connectFailed(let path): return "Sandtrout isn't running (no socket at \(path))"
+        case .writeFailed: return "failed to write request to Sandtrout"
+        case .emptyResponse: return "Sandtrout closed the connection without replying"
+        case .timedOut(let seconds): return "Sandtrout didn't answer within \(seconds) s"
         case .cancelled: return "cancelled"
-        case .badResponse(let raw): return "unreadable reply from Tako: \(raw.prefix(200))"
+        case .badResponse(let raw): return "unreadable reply from Sandtrout: \(raw.prefix(200))"
         }
     }
 
-    /// The same failure for an agent: what to do next. Only a call that never reached Tako is
+    /// The same failure for an agent: what to do next. Only a call that never reached Sandtrout is
     /// safe to repeat blindly.
     var advice: String {
         switch self {
         case .connectFailed, .writeFailed:
-            return "Tako didn't answer; it may be restarting. Wait a few seconds and try once more, then go on without it."
+            return "Sandtrout didn't answer; it may be restarting. Wait a few seconds and try once more, then go on without it."
         case .timedOut, .emptyResponse, .badResponse:
             return "\(description). The call may still have gone through: check with list_terminals before you repeat it."
         case .cancelled:
@@ -33,8 +33,8 @@ enum SocketClientError: Error, CustomStringConvertible {
     }
 }
 
-/// Lets another thread give up on a request that is waiting for Tako's reply. Hanging up is also
-/// how Tako learns that nobody wants the answer any more.
+/// Lets another thread give up on a request that is waiting for Sandtrout's reply. Hanging up is also
+/// how Sandtrout learns that nobody wants the answer any more.
 final class ControlRequestCancel: @unchecked Sendable {
     private let lock = NSLock()
     private var fd: Int32?

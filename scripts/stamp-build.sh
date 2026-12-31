@@ -7,18 +7,18 @@ PLIST=$1
 ROOT=$2
 put() { plutil -replace "$1" -string "$2" "$PLIST"; }
 
-put TakoBuildDate "$(date -u +%Y-%m-%d)"
+put SandtroutBuildDate "$(date -u +%Y-%m-%d)"
 if ! COMMIT=$(git -C "$ROOT" rev-parse --short=10 HEAD 2>/dev/null); then
   echo "warning: not a Git checkout, so this build doesn't say its commit"
   exit 0
 fi
 [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ] || COMMIT="$COMMIT+"
-put TakoCommit "$COMMIT"
+put SandtroutCommit "$COMMIT"
 # A shallow clone has only the last commits, so its count would be a wrong number.
 if [ "$(git -C "$ROOT" rev-parse --is-shallow-repository)" = true ]; then
   echo "warning: shallow clone, so this build has no build number"
   exit 0
 fi
 NUMBER=$(git -C "$ROOT" rev-list --count HEAD)
-put TakoBuildNumber "$NUMBER"
+put SandtroutBuildNumber "$NUMBER"
 put CFBundleVersion "$NUMBER"

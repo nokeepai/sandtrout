@@ -1,8 +1,8 @@
-"""Measures one Tako.app, or two in alternation, and writes a metrics.json for each.
+"""Measures one Sandtrout.app, or two in alternation, and writes a metrics.json for each.
 
 Run it through measure.sh, which says what each option does. Every instance is separate: its own
 HT_HOME under a temporary folder, a stand-in `claude` that bills nothing (agent.py), and only
-processes started here are ever signalled. Numbers come from three places: Tako's own launch
+processes started here are ever signalled. Numbers come from three places: Sandtrout's own launch
 timing (events.jsonl, kind "launch-timing"), the kernel's counters for its process (proc.py), and
 round trips made from here.
 """
@@ -50,11 +50,11 @@ METRICS = {
     "hook_idle_p95_ms": ("ms", "the same, 95th percentile"),
     "hook_busy_p50_ms": ("ms", "PreToolUse hook with 12 agents working"),
     "hook_busy_p95_ms": ("ms", "the same, 95th percentile"),
-    "bundle_mb": ("MB", "size of Tako.app"),
+    "bundle_mb": ("MB", "size of Sandtrout.app"),
     "app_binary_mb": ("MB", "size of the main executable"),
     "mcp_agent_bytes": ("bytes", "`ht mcp` instructions and tools an agent is given (tokens: about bytes/4)"),
     "mcp_agent_loaded_bytes": ("bytes", "of those, the instructions and the tools marked to load at once"),
-    "mcp_sumi_bytes": ("bytes", "`ht mcp` instructions and tools Sumi is given"),
+    "mcp_naib_bytes": ("bytes", "`ht mcp` instructions and tools Naib is given"),
     "mcp_browser_bytes": ("bytes", "`ht browser-mcp` instructions and tools"),
 }
 # After the compressed load, the same 12 agents at the pace of real ones (agent.py, real_turn).
@@ -105,7 +105,7 @@ class Side:
 
     def __init__(self, name, app):
         self.name, self.app = name, pathlib.Path(app).resolve()
-        self.exe = str(self.app / "Contents/MacOS/Tako")
+        self.exe = str(self.app / "Contents/MacOS/Sandtrout")
         self.ht = str(self.app / "Contents/Resources/bin/ht")
         self.samples, self.detail, self.problems = {}, {}, {}
 
@@ -134,7 +134,7 @@ class Bench:
         (self.work / "server.py").write_text(f"import socket\ns = socket.create_server(('127.0.0.1', {SERVER_PORT}))\n"
                                              "print('listening', flush=True)\nwhile True:\n    s.accept()[0].close()\n")
         claude = self.work / "bin/claude"
-        claude.write_text(f"#!/bin/bash\n# argv[0] is how Tako recognises the CLI.\nexec -a claude '{self.python}' -I -S '{HERE}/agent.py' \"$@\"\n")
+        claude.write_text(f"#!/bin/bash\n# argv[0] is how Sandtrout recognises the CLI.\nexec -a claude '{self.python}' -I -S '{HERE}/agent.py' \"$@\"\n")
         claude.chmod(0o755)
 
     # --- one instance -------------------------------------------------------------------------
@@ -161,7 +161,7 @@ class Bench:
         opened = time.time()
         open_app(side.app, env, arguments)
         try:
-            run.pid = wait_for("Tako process", 20, lambda: next(iter(proc.with_path(side.exe)), None), 0.002)
+            run.pid = wait_for("Sandtrout process", 20, lambda: next(iter(proc.with_path(side.exe)), None), 0.002)
             run.started = proc.start_time(run.pid)
             if external:
                 self.watch_from_outside(run)
@@ -173,7 +173,7 @@ class Bench:
         return run
 
     def watch_from_outside(self, run):
-        """The same launch steps seen without Tako's help, to check its own timing against."""
+        """The same launch steps seen without Sandtrout's help, to check its own timing against."""
         request = b'{"cmd":"list"}\n'
         watcher = os.environ.get("CLIMB_WINDOW_WATCHER")
         window = subprocess.Popen([watcher, str(run.pid), "30"], stdout=subprocess.PIPE, text=True) if watcher else None
@@ -294,7 +294,7 @@ class Instance:
             os.kill(agent["pid"], sig)
 
     def sample(self, name, seconds):
-        """Every thread's stacks, once a millisecond. It slows Tako down, so nothing is measured meanwhile."""
+        """Every thread's stacks, once a millisecond. It slows Sandtrout down, so nothing is measured meanwhile."""
         out = self.bench.out / f"{self.side.name}-{name}.sample.txt"
         subprocess.run(["sudo", "-n", "/usr/bin/sample", str(self.pid), str(seconds), "1", "-mayDie", "-file", str(out)],
                        capture_output=True, check=False)
@@ -526,8 +526,8 @@ def launches(bench, sides, count):
         kind = "restored" if saved else "empty"
         for side in sides:  # not counted: the first run after a build reads the bundle from disk
             run = bench.launch(side, saved, external=True)
-            side.note("cross_check", {"saved": saved, "tako": run.timing, "outside": run.outside})
-            log(f"{side.name} {kind} warm-up: tako says {run.timing}, seen from outside {run.outside}")
+            side.note("cross_check", {"saved": saved, "sandtrout": run.timing, "outside": run.outside})
+            log(f"{side.name} {kind} warm-up: sandtrout says {run.timing}, seen from outside {run.outside}")
             if side is sides[0]:
                 time.sleep(3)
                 bench.screenshot(f"{kind}-launch")
@@ -685,10 +685,10 @@ def front_app():
 
 
 def mcp_sizes(bench, side, run):
-    """What an agent's CLI receives from Tako's MCP servers before its first turn."""
+    """What an agent's CLI receives from Sandtrout's MCP servers before its first turn."""
     def ask(arguments, session):
         env = {**clean_env, "HT_HOME": str(bench.home), "HT_SESSION_ID": session["id"], "HT_LABEL": session["label"]}
-        # By the path Tako's mcp.json gives: the instructions repeat it, so its length counts.
+        # By the path Sandtrout's mcp.json gives: the instructions repeat it, so its length counts.
         server = subprocess.Popen([str(bench.home / "bin/ht"), *arguments], env=env, cwd=session["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         replies = []
         for i, (method, params) in enumerate([("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -715,13 +715,13 @@ def mcp_sizes(bench, side, run):
     side.add("mcp_agent_loaded_bytes", normal["loaded"])
     side.add("mcp_browser_bytes", browser["total"])
     side.note("mcp", {"agent": normal, "browser": browser})
-    run.check_ht("sumi")
-    sumi = wait_for("Sumi's session", 20, lambda: next((s for s in run.sessions() if s.get("organizer")), None), 0.5)
-    result = ask(["mcp"], sumi)
+    run.check_ht("naib")
+    naib = wait_for("Naib's session", 20, lambda: next((s for s in run.sessions() if s.get("organizer")), None), 0.5)
+    result = ask(["mcp"], naib)
     if result["total"] == normal["total"]:
-        raise RuntimeError("Sumi got an agent's tools")
-    side.add("mcp_sumi_bytes", result["total"])
-    side.note("mcp", {"sumi": result})
+        raise RuntimeError("Naib got an agent's tools")
+    side.add("mcp_naib_bytes", result["total"])
+    side.note("mcp", {"naib": result})
 
 
 def bundle_sizes(side):
@@ -776,7 +776,7 @@ def machine_facts():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("apps", nargs="+", metavar="name=Tako.app")
+    parser.add_argument("apps", nargs="+", metavar="name=Sandtrout.app")
     parser.add_argument("--out", required=True)
     parser.add_argument("--launches", type=int, default=8)
     parser.add_argument("--rounds", type=int, default=4)
@@ -785,7 +785,7 @@ def main():
     parser.add_argument("--probes", type=int, default=120)
     parser.add_argument("--real", type=float, default=60, help="seconds at a real pace (0: skip)")
     parser.add_argument("--even", type=float, default=30, help="seconds of the busy load with half the cores spinning (0: skip)")
-    parser.add_argument("--sample", type=int, default=0, help="seconds to profile Tako after each busy window (0: don't)")
+    parser.add_argument("--sample", type=int, default=0, help="seconds to profile Sandtrout after each busy window (0: don't)")
     parser.add_argument("--late-idle", action="store_true")
     options = parser.parse_args()
     out = pathlib.Path(options.out)
@@ -794,7 +794,7 @@ def main():
     machine = machine_facts()
     log(f"machine: {machine}")
     if os.path.basename(machine["login_shell"]) != "zsh":
-        sys.exit(f"the login shell is {machine['login_shell']}; Tako's shell integration needs zsh here (sudo chsh -s /bin/zsh)")
+        sys.exit(f"the login shell is {machine['login_shell']}; Sandtrout's shell integration needs zsh here (sudo chsh -s /bin/zsh)")
     self_test = proc.self_test()
     log(f"counters: {self_test}")
     conditions = {"sessions": f"{AGENTS} stand-in claude, {SHELLS} shells, 1 server", "working_agents": AGENTS + EXTRA,
@@ -802,8 +802,8 @@ def main():
                   "layout": "grid", "configuration": "Release", "idle_window_s": options.idle, "busy_window_s": options.busy,
                   "real_window_s": options.real, "probes_per_round": options.probes, "launch_runs": options.launches, "steady_rounds": options.rounds,
                   "launches_are_warm": "one launch of each side runs first and isn't counted; a cold disk cache isn't measured",
-                  "idle_window_starts": "15 s after launch, within the two minutes Tako watches new agents' startup screens"}
-    # A short path: the control socket's must fit in 104 bytes. Resolved: Tako compares real paths.
+                  "idle_window_starts": "15 s after launch, within the two minutes Sandtrout watches new agents' startup screens"}
+    # A short path: the control socket's must fit in 104 bytes. Resolved: Sandtrout compares real paths.
     work = pathlib.Path(subprocess.run(["mktemp", "-d", "/private/tmp/climb.XXXXXX"], capture_output=True, text=True, check=True).stdout.strip())
     bench = Bench(work, out)
     failed = False

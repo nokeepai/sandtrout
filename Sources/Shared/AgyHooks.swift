@@ -1,6 +1,6 @@
 import Foundation
 
-/// Antigravity CLI (`agy`) hook payloads, turned into the Claude-shaped events Tako's hook
+/// Antigravity CLI (`agy`) hook payloads, turned into the Claude-shaped events Sandtrout's hook
 /// handling already reads (`hook_event_name`, `session_id`, `tool_name`, `tool_input`, …), so agy
 /// rides the same path as Claude and Codex instead of a parallel one. Runs in `ht hook agy`.
 ///
@@ -10,11 +10,11 @@ import Foundation
 enum AgyHooks {
     /// What every agy hook prints. agy parses hook output strictly and treats empty output as an
     /// error (logged, then ignored); an empty object changes nothing. PreToolUse gets it too:
-    /// agy's "allow" grants nothing (its own permission check still runs), so Tako never decides
+    /// agy's "allow" grants nothing (its own permission check still runs), so Sandtrout never decides
     /// there and approvals are answered on agy's own card.
     static let reply = "{}"
 
-    /// The Claude-shaped event for one agy payload, or nil when it says nothing Tako uses (a
+    /// The Claude-shaped event for one agy payload, or nil when it says nothing Sandtrout uses (a
     /// follow-up model call, PostInvocation, a subagent starting or stopping).
     /// `lastReply` reads the agent's last message from the transcript at the given path.
     static func translate(_ json: [String: Any], lastReply: (String) -> String? = AgyHooks.readLastReply) -> [String: Any]? {
@@ -84,7 +84,7 @@ enum AgyHooks {
         return out
     }
 
-    /// agy's tool names and arguments as Tako describes Claude's ("Bash: npm test",
+    /// agy's tool names and arguments as Sandtrout describes Claude's ("Bash: npm test",
     /// "Edit: src/app.ts"), so cards, timelines and test evidence read the same. Tools without a
     /// Claude counterpart keep their own name and arguments. Names and keys as agy 1.5.32 sends
     /// them: its CLI has no list/grep/find tools (it searches with run_command).

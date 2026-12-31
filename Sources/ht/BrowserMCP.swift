@@ -1,15 +1,15 @@
 import Foundation
 
 /// `ht browser-mcp`: an agent's browser tools. Proxies `chrome-devtools-mcp`, which is attached
-/// to Tako's Chromium and sees every Tako browser, and scopes it to this agent:
+/// to Sandtrout's Chromium and sees every Sandtrout browser, and scopes it to this agent:
 ///
 /// - Nothing starts until the first tool call: the handshake and tool list are answered from
 ///   BrowserMCPTools.swift, then Chromium, this agent's browser session and chrome-devtools-mcp
 ///   start on that call. If the server exits, the next call starts it again.
 /// - `pageId` defaults to the agent's own browser and stops being required, so agents never act
 ///   on another agent's page by accident; passing another browser's pageId is still allowed.
-/// - `list_pages` names each page's Tako browser, so agents can find others by @label.
-/// - `new_page` opens another Tako browser owned by this agent (a tab the user can see under it)
+/// - `list_pages` names each page's Sandtrout browser, so agents can find others by @label.
+/// - `new_page` opens another Sandtrout browser owned by this agent (a tab the user can see under it)
 ///   and makes it the default; `close_page` closes only tabs the agent opened, never its first
 ///   browser or another agent's.
 func runBrowserMCP(port: Int) -> Never {
@@ -30,7 +30,7 @@ private final class BrowserProxy: @unchecked Sendable {
     private let inputLock = NSLock()
     /// Tool calls run here, one after another, so the read loop stays free for pings and
     /// cancellations while one waits for Chromium or the server.
-    private let calls = DispatchQueue(label: "dev.tako.browser-mcp.calls")
+    private let calls = DispatchQueue(label: "dev.sandtrout.browser-mcp.calls")
     private let running = DispatchGroup()
 
     // Guarded by stateLock.
@@ -48,11 +48,11 @@ private final class BrowserProxy: @unchecked Sendable {
     private var rewrites: [String: Rewrite] = [:]
     private var pages = BrowserPages()
     private var ownLabel: String?
-    /// A different endpoint Tako reported while the server was running; the next call restarts there.
+    /// A different endpoint Sandtrout reported while the server was running; the next call restarts there.
     private var movedEndpoint: String?
     /// Tabs this agent opened with new_page, and the one tools act on by default (nil: ownLabel).
     private var openedLabels: Set<String> = []
-    /// Closed tabs whose Chromium page lingers after Tako closes its browser; hidden from list_pages.
+    /// Closed tabs whose Chromium page lingers after Sandtrout closes its browser; hidden from list_pages.
     private var closedLabels: Set<String> = []
     private var activeLabel: String?
     private var pageScopedTools: Set<String> = []
@@ -305,7 +305,7 @@ private final class BrowserProxy: @unchecked Sendable {
             fresh = browser.fresh
         case .failure(let error):
             startLock.unlock()
-            return replyError(id: id, "Tako's browser isn't available: \(error.message)")
+            return replyError(id: id, "Sandtrout's browser isn't available: \(error.message)")
         }
         guard serverRunning || startServer() else {
             startLock.unlock()
@@ -346,7 +346,7 @@ private final class BrowserProxy: @unchecked Sendable {
                chosen == mine || withState({ self.openedLabels.contains(chosen) }) {
                 withState { self.activeLabel = chosen }
             }
-            // Naming another Tako browser is allowed; without a pageId it's the agent's own (the
+            // Naming another Sandtrout browser is allowed; without a pageId it's the agent's own (the
             // tab it last opened or selected, else its first browser).
             if let requested {
                 arguments["pageId"] = requested
@@ -358,7 +358,7 @@ private final class BrowserProxy: @unchecked Sendable {
                     untagged = refreshPageMap(alreadyMarked: true)
                     found = ownPage(active) ?? ownPage(mine)
                 }
-                // A browser Tako made since the server attached is invisible to it until it restarts.
+                // A browser Sandtrout made since the server attached is invisible to it until it restarts.
                 let newBrowser = withState { self.ownLabel } != labelBefore
                 if found == nil, untagged == 0 || newBrowser, restartServer() {
                     refreshPageMap(alreadyMarked: true)
@@ -366,7 +366,7 @@ private final class BrowserProxy: @unchecked Sendable {
                 }
                 // Without a pageId the server would act on whichever page is selected, maybe another agent's.
                 guard let page = found else {
-                    replyError(id: id, "Couldn't find your Tako browser. Call the tool again; if it keeps failing, ask the user to check the browser in Tako.")
+                    replyError(id: id, "Couldn't find your Sandtrout browser. Call the tool again; if it keeps failing, ask the user to check the browser in Sandtrout.")
                     return
                 }
                 arguments["pageId"] = page
@@ -378,18 +378,18 @@ private final class BrowserProxy: @unchecked Sendable {
         forward(message, id: id)
     }
 
-    /// new_page: Tako opens another browser owned by this agent; it becomes the default page.
+    /// new_page: Sandtrout opens another browser owned by this agent; it becomes the default page.
     private func openTab(_ arguments: [String: Any], id: Any) {
         var req = ControlRequest(cmd: .browser)
         req.from = callerSession
         req.text = "new_tab"
         req.command = arguments["url"] as? String
         let response: ControlResponse
-        switch askTako(req, timeout: 30) {
+        switch askSandtrout(req, timeout: 30) {
         case .success(let reply): response = reply
         case .failure(let error): return replyError(id: id, "Couldn't open a tab: \(error.message)")
         }
-        guard let label = response.text else { return replyError(id: id, "Tako didn't say which tab it opened; see list_pages.") }
+        guard let label = response.text else { return replyError(id: id, "Sandtrout didn't say which tab it opened; see list_pages.") }
         withState {
             self.openedLabels.insert(label)
             self.closedLabels.remove(label)
@@ -433,8 +433,8 @@ private final class BrowserProxy: @unchecked Sendable {
         req.from = callerSession
         req.text = "close_tab"
         req.target = label
-        if case .failure(let error) = askTako(req, timeout: 10) {
-            return replyError(id: id, "Tako couldn't close @\(label): \(error.message)")
+        if case .failure(let error) = askSandtrout(req, timeout: 10) {
+            return replyError(id: id, "Sandtrout couldn't close @\(label): \(error.message)")
         }
         withState {
             self.openedLabels.remove(label)
@@ -464,13 +464,13 @@ private final class BrowserProxy: @unchecked Sendable {
         }
     }
 
-    // MARK: - Tako
+    // MARK: - Sandtrout
 
-    /// Tako's reply, or its own words for why not.
-    private func askTako(_ request: ControlRequest, timeout: Int) -> Result<ControlResponse, MCPToolError> {
+    /// Sandtrout's reply, or its own words for why not.
+    private func askSandtrout(_ request: ControlRequest, timeout: Int) -> Result<ControlResponse, MCPToolError> {
         do {
             let response = try sendControlRequest(request, timeout: timeout)
-            return response.ok ? .success(response) : .failure(MCPToolError(message: response.error ?? "Tako refused"))
+            return response.ok ? .success(response) : .failure(MCPToolError(message: response.error ?? "Sandtrout refused"))
         } catch {
             return .failure(MCPToolError(message: (error as? SocketClientError)?.advice ?? "\(error)"))
         }
@@ -483,7 +483,7 @@ private final class BrowserProxy: @unchecked Sendable {
         var req = ControlRequest(cmd: .browser)
         req.from = callerSession
         req.text = tool
-        // Tako keeps the tab being driven awake.
+        // Sandtrout keeps the tab being driven awake.
         req.target = withState { self.activeLabel }
         if let moved = withState({ () -> String? in
             defer { self.movedEndpoint = nil }
@@ -501,15 +501,15 @@ private final class BrowserProxy: @unchecked Sendable {
             }
             return .success((ownLabel, false))
         }
-        return askTako(req, timeout: 30).flatMap { response in
-            guard let label = response.text else { return .failure(MCPToolError(message: "Tako didn't name your browser")) }
+        return askSandtrout(req, timeout: 30).flatMap { response in
+            guard let label = response.text else { return .failure(MCPToolError(message: "Sandtrout didn't name your browser")) }
             if let endpoint = response.endpoint { browserURL = endpoint }
             withState { self.ownLabel = label }
             return .success((label, true))
         }
     }
 
-    /// Learns which chrome-devtools-mcp page number is which Tako browser: Tako tags
+    /// Learns which chrome-devtools-mcp page number is which Sandtrout browser: Sandtrout tags
     /// each page with its label, and each page is asked for its tag.
     /// Returns how many listed pages had no readable tag (usually still loading).
     @discardableResult
@@ -518,7 +518,7 @@ private final class BrowserProxy: @unchecked Sendable {
             var req = ControlRequest(cmd: .browser)
             req.from = callerSession
             req.text = "mark"
-            // It replies with the agent's browser, which Tako makes again if the user closed it.
+            // It replies with the agent's browser, which Sandtrout makes again if the user closed it.
             if let response = try? sendControlRequest(req, timeout: 5), response.ok, let label = response.text {
                 withState { self.ownLabel = label }
             }

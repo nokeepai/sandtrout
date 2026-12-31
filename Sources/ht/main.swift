@@ -1,37 +1,37 @@
 import Foundation
 
-// ht: command-line control for Tako. Also the hook entry point for agents and the
+// ht: command-line control for Sandtrout. Also the hook entry point for agents and the
 // stdio MCP server that lets agents talk to each other by @label.
 
 let usage = """
-usage: ht <command>
+usage: trout <command>
 
   ls [--json]                      list terminals with status, summary, ports
   send @label <text> [--no-enter]  type a message into a terminal and submit it
   read @label [-n lines]           print a terminal's recent output (default 60 lines)
   new <claude|codex|agy|shell|server|browser> [@label] [--cwd dir] [--worktree] [--account name] [--model name] [--effort level] [--task "…"] [-- command…]
-  approve|always|deny @label        answer the prompt an agent is waiting on
-  status <text>                    set this agent's card status (inside an agent terminal)
-  key @label <key>…                press keys, e.g. `ht key @api down enter` (enter, esc, tab,
+  approve|always|deny @label        answer the prompt a maker is waiting on
+  status <text>                    set this maker's card status (inside a maker terminal)
+  key @label <key>…                press keys, e.g. `trout key @api down enter` (enter, esc, tab,
                                    up/down/left/right, space, backspace, a-z, 0-9, ctrl-c)
   focus @label                     bring a terminal to the front
   layout <focus|split|grid>        switch how many terminals are on screen
   restart @label                   restart a terminal's process
   rename @label <new-label>
   close @label
-  whoami                           this terminal's label (inside Tako)
-  mcp                              run the MCP server (used by agents)
+  whoami                           this terminal's label (inside Sandtrout)
+  mcp                              run the MCP server (used by makers)
   browser [url|file]               open the embedded browser, on a URL or local .html file; prints its DevTools endpoint
-  browser-mcp [port]               run the browser MCP server (used by agents)
-  mcp-lazy --name n -- <command…>  run a stdio MCP server, started on first use (used by agents)
-  hook <source> [payload]          forward an agent hook event (used by agents)
+  browser-mcp [port]               run the browser MCP server (used by makers)
+  mcp-lazy --name n -- <command…>  run a stdio MCP server, started on first use (used by makers)
+  hook <source> [payload]          forward a maker hook event (used by makers)
   heavy -- <command…>              wait for a heavy-job slot (builds, tests), then run the command
   doctor                           health checks: a day of hooks, messages and gc, memory, helpers, channels
-  sumi                             start Sumi if it isn't running
-  quit [--now]                     quit Tako; refuses while an agent is mid-turn, unless --now
+  naib                             start Naib if it isn't running
+  quit [--now]                     quit Sandtrout; refuses while a maker is mid-turn, unless --now
   link [status|on|off|name <n>|pair <peer>|confirm|cancel|unpair <peer>|approve <id> [text]|deny <id>
        |add <name> <fingerprint> <host:port>]
-                                   Tako Link: friends' Takos on this network (status prints JSON)
+                                   Sandtrout Link: friends' Sandtrouts on this network (status prints JSON)
 """
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
@@ -70,7 +70,7 @@ func formatTable(_ sessions: [SessionInfo]) -> String {
     let rows = sessions.map { info -> [String] in
         let state = info.stateDetail.map { "\(info.state): \($0)" } ?? info.state
         let ports = info.ports.map { ":\($0)" }.joined(separator: " ")
-        return ["@" + info.label, info.kind, state, ports, info.summary ?? info.cwd]
+        return ["@" + info.label, [info.kind, info.placeText].compactMap { $0 }.joined(separator: " "), state, ports, info.summary ?? info.cwd]
     }
     let widths = (0..<4).map { col in rows.map { $0[col].count }.max() ?? 0 }
     return rows.map { row in
@@ -95,7 +95,7 @@ case "ls", "list":
     }
 
 case "send":
-    guard args.count >= 2 else { fail("usage: ht send @label <text> [--no-enter]") }
+    guard args.count >= 2 else { fail("usage: trout send @label <text> [--no-enter]") }
     let submit = !args.contains("--no-enter")
     let target = args[0]
     let text = args.dropFirst().filter { $0 != "--no-enter" }.joined(separator: " ")
@@ -108,13 +108,13 @@ case "send":
     print(response.text ?? "sent")
 
 case "read":
-    guard let target = args.first else { fail("usage: ht read @label [-n lines]") }
+    guard let target = args.first else { fail("usage: trout read @label [-n lines]") }
     var lines = 60
     if let index = args.firstIndex(of: "-n"), index + 1 < args.count, let n = Int(args[index + 1]) { lines = n }
     print(requireOK(request(.read) { $0.target = target; $0.lines = lines }).text ?? "")
 
 case "new":
-    guard let kind = args.first else { fail("usage: ht new <claude|codex|agy|shell|server|browser> [@label] [--cwd dir] [--account name] [--model name] [--effort level] [-- command…]") }
+    guard let kind = args.first else { fail("usage: trout new <claude|codex|agy|shell|server|browser> [@label] [--cwd dir] [--account name] [--model name] [--effort level] [-- command…]") }
     var rest = Array(args.dropFirst())
     var commandParts: [String] = []
     if let dash = rest.firstIndex(of: "--") {
@@ -151,11 +151,11 @@ case "new":
     print(response.text ?? "created")
 
 case "key", "keys":
-    guard args.count >= 2 else { fail("usage: ht key @label <key>…") }
+    guard args.count >= 2 else { fail("usage: trout key @label <key>…") }
     _ = requireOK(request(.key) { $0.target = args[0]; $0.keys = Array(args.dropFirst()) })
 
 case "approve", "always", "deny":
-    guard let target = args.first else { fail("usage: ht \(command) @label [reason]") }
+    guard let target = args.first else { fail("usage: trout \(command) @label [reason]") }
     let reason = args.count > 1 ? args.dropFirst().joined(separator: " ") : nil
     print(requireOK(request(.approve) { $0.target = target; $0.text = command; $0.label = reason }).text ?? command)
 
@@ -165,27 +165,27 @@ case "status":
     print(requireOK(request(.status) { $0.text = text; $0.target = target }).text ?? "ok")
 
 case "layout":
-    guard let mode = args.first else { fail("usage: ht layout <focus|split|grid>") }
+    guard let mode = args.first else { fail("usage: trout layout <focus|split|grid>") }
     _ = requireOK(request(.layout) { $0.text = mode })
 
 case "focus", "close", "restart":
-    guard let target = args.first else { fail("usage: ht \(command) @label") }
+    guard let target = args.first else { fail("usage: trout \(command) @label") }
     let cmd: ControlCommand = command == "focus" ? .focus : command == "close" ? .close : .restart
     let response = requireOK(request(cmd) { $0.target = target; $0.from = callerSession })
     if let text = response.text { print(text) }
 
 case "rename":
-    guard args.count == 2 else { fail("usage: ht rename @label <new-label>") }
+    guard args.count == 2 else { fail("usage: trout rename @label <new-label>") }
     print(requireOK(request(.rename) { $0.target = args[0]; $0.label = args[1] }).text ?? "renamed")
 
 case "whoami":
-    guard let label = env["HT_LABEL"] else { fail("not running inside Tako") }
+    guard let label = env["HT_LABEL"] else { fail("not running inside Sandtrout") }
     print("@" + label)
 
 case "agy-launch":
-    // The agy wrapper's second half, inside a Tako terminal: Tako's plugin folder comes first,
-    // then the user's arguments, whose --settings Tako's keys merge into (AgyLaunch).
-    guard let addDirectory = args.first else { fail("usage: ht agy-launch <plugin folder> [agy arguments]") }
+    // The agy wrapper's second half, inside a Sandtrout terminal: Sandtrout's plugin folder comes first,
+    // then the user's arguments, whose --settings Sandtrout's keys merge into (AgyLaunch).
+    guard let addDirectory = args.first else { fail("usage: trout agy-launch <plugin folder> [agy arguments]") }
     let trust = env[AgyLaunch.trustVariable].flatMap { $0.isEmpty ? nil : $0 }
     do {
         let agyArguments = try AgyLaunch.arguments(Array(args.dropFirst()), addDirectory: addDirectory, trust: trust,
@@ -198,7 +198,7 @@ case "agy-launch":
     }
 
 case "hook" where args.first == "agy":
-    // agy's events, translated into the names Tako reads (AgyHooks). It gets `{}` back, or Tako's
+    // agy's events, translated into the names Sandtrout reads (AgyHooks). It gets `{}` back, or Sandtrout's
     // heads-up about its last edit (AgyAdvice).
     var output = AgyHooks.reply
     if let session = callerSession {
@@ -233,14 +233,14 @@ case "hook":
         req.payload = payload
         // Stamped at start so the app can drop events that lose the race to the socket.
         req.sentAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        // Tako answers an edit inside another agent's file claim with a heads-up for the agent's
+        // Sandtrout answers an edit inside another agent's file claim with a heads-up for the agent's
         // context (PreToolUse JSON); every other event gets nothing to print.
         if let advice = (try? sendControlRequest(req, timeout: 5))?.text, !advice.isEmpty { print(advice) }
     }
     exit(0)
 
 case "permission":
-    // PermissionRequest hook: wait for the user's decision in Tako and print it. Printing
+    // PermissionRequest hook: wait for the user's decision in Sandtrout and print it. Printing
     // nothing leaves the CLI's own prompt in charge. Never fail the agent.
     let source = args.first ?? "claude"
     let payload = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
@@ -253,7 +253,7 @@ case "permission":
     exit(0)
 
 case "statusline":
-    // Claude statusLine: report telemetry to Tako when it changed, then print the user's own
+    // Claude statusLine: report telemetry to Sandtrout when it changed, then print the user's own
     // statusline (cached briefly; see StatusLineRunner for why every step is trimmed).
     let input = FileHandle.standardInput.readDataToEndOfFile()
     if let callerSession, StatusLineRunner.reportDue(session: callerSession, input: input) {
@@ -265,7 +265,7 @@ case "statusline":
     exit(0)
 
 case "mcp":
-    if args.contains("--only-in-tako"), callerSession == nil { runIdleMCPServer(name: "tako") }
+    if args.contains("--only-in-tako"), callerSession == nil { runIdleMCPServer(name: OurNames.mcpServer) }
     runMCPServer()
 
 case "browser-mcp":
@@ -293,8 +293,8 @@ case "quit":
     let now = args.contains("--now")
     print(requireOK(request(.quit) { $0.from = callerSession; $0.submit = now }).text ?? "quitting")
 
-case "sumi":
-    print(requireOK(request(.sumi) { $0.text = "start" }).text ?? "ok")
+case "naib", "sumi":
+    print(requireOK(request(.naib) { $0.text = "start" }).text ?? "ok")
 
 case "link":
     let action = args.first ?? "status"

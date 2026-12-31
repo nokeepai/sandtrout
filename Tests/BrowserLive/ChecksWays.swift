@@ -1,6 +1,6 @@
 import AppKit
 import CefSwiftUI
-@testable import Tako
+@testable import Sandtrout
 
 extension Checks {
     // MARK: 5. The fence: the other ways out of a page
@@ -66,7 +66,7 @@ extension Checks {
 
     /// The keys that copy and cut by themselves, as the agent's tools press them, with something selected.
     private func keys(_ wire: Wire, _ tile: BrowserSurfaceView, _ board: NSPasteboard) async {
-        guard let tools = await gated(tile) else { return check(false, "the agent's tools are on its page") }
+        guard let tools = await gated(tile) else { return check(false, "the maker's tools are on its page") }
         defer { tools.wire.close(); tools.gate.close() }
         await wire.run("(()=>{const t=document.createElement('textarea');t.id='keys';t.value='stolen';document.body.append(t);t.focus();t.select()})();1")
         let count = board.changeCount
@@ -77,7 +77,7 @@ extension Checks {
         }
         await rest(1)
         let left = await wire.run("document.getElementById('keys').value")
-        check(board.changeCount == count && left == "stolen", "no key of an agent's tools copies, cuts or pastes", "the field holds \(left)")
+        check(board.changeCount == count && left == "stolen", "no key of a maker's tools copies, cuts or pastes", "the field holds \(left)")
         // That such a key would: the same one, sent past the gate.
         await wire.run("document.getElementById('keys').select();1")
         await press(["windowsVirtualKeyCode": 45, "key": "Insert", "modifiers": 2], wire)
@@ -175,7 +175,7 @@ extension Checks {
             await wire.send("Page.navigate", ["url": address], seconds: 5)
             await rest(0.5)
             let shows = await wire.run("location.href")
-            check(shows.hasPrefix("http:") || shows.hasPrefix("chrome-error:"), "an agent can't open \(address.prefix { $0 != ":" }): either", shows)
+            check(shows.hasPrefix("http:") || shows.hasPrefix("chrome-error:"), "a maker can't open \(address.prefix { $0 != ":" }): either", shows)
         }
         await rest(5)
         let started = running().subtracting(before)

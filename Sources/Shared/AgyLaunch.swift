@@ -1,9 +1,9 @@
 import Foundation
 
-/// The arguments `ht agy-launch` runs the real agy with inside a Tako terminal. agy takes one
+/// The arguments `ht agy-launch` runs the real agy with inside a Sandtrout terminal. agy takes one
 /// `--settings` object per session (inline JSON or a file path; never saved), and a second flag
 /// replaces the first rather than adding to it. So the user's own `--settings` are read and
-/// Tako's keys merged into them, and agy gets a single object.
+/// Sandtrout's keys merged into them, and agy gets a single object.
 enum AgyLaunch {
     enum Failure: Error, Equatable, CustomStringConvertible {
         case missingValue
@@ -18,7 +18,7 @@ enum AgyLaunch {
     }
 
     /// `userArguments` as given to the wrapper; `trust` is a folder this session should trust
-    /// without asking (Sumi's own), added to the folders the user already trusts (`savedTrusted`),
+    /// without asking (Naib's own), added to the folders the user already trusts (`savedTrusted`),
     /// since a session's `trustedWorkspaces` replaces the saved list while it runs.
     static func arguments(_ userArguments: [String], addDirectory: String, trust: String?, savedTrusted: [String],
                           read: (String) -> Data? = { FileManager.default.contents(atPath: $0) }) throws -> [String] {
@@ -27,8 +27,11 @@ enum AgyLaunch {
         for value in values {
             try parse(value, read: read).forEach { settings[$0.key] = $0.value }
         }
-        // agy's OSC 9 notifications are how Tako hears that a card waits on the user.
+        // agy's OSC 9 notifications are how Sandtrout hears that a card waits on the user.
         settings["notifications"] = true
+        // Sandtrout already holds "After turn" in its own queue. A second queue in agy
+        // would delay "Send now" and messages from helpers until the whole turn ends.
+        if settings["queuedMessages"] == nil { settings["queuedMessages"] = "send-immediately" }
         if let trust {
             let given = settings["trustedWorkspaces"] as? [String] ?? []
             settings["trustedWorkspaces"] = unique(savedTrusted + given + [trust])
@@ -89,6 +92,6 @@ enum AgyLaunch {
         return settings["trustedWorkspaces"] as? [String] ?? []
     }
 
-    /// The variable carrying the folder a session trusts up front (set for Sumi on agy).
+    /// The variable carrying the folder a session trusts up front (set for Naib on agy).
     static let trustVariable = "HT_AGY_TRUST"
 }

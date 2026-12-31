@@ -35,7 +35,7 @@ extension LazyMCP {
         case .idle(let minutes): what = "was stopped after \(minutes) idle minutes because the Mac was short of memory"
         case .exited: what = "had exited since your last call"
         }
-        return "Note from Tako: the \(server) MCP server \(what), and was started again. "
+        return "Note from Sandtrout: the \(server) MCP server \(what), and was started again. "
             + "Anything it held before (a signed-in page, an open connection, unsaved work) is gone; set it up again if you need it."
     }
 

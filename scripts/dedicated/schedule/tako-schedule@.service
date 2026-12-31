@@ -1,0 +1,36 @@
+[Unit]
+Description=Tako schedule worker for %i
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/home/%i
+
+[Service]
+Type=exec
+User=%i
+WorkingDirectory=/home/%i
+Environment=HOME=/home/%i
+Environment=PATH=/home/%i/.local/bin:/home/%i/.local/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=GIT_TERMINAL_PROMPT=0
+Environment=DISABLE_AUTOUPDATER=1
+ExecStart=/usr/local/bin/tako-schedule serve
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/home/%i
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+LimitCORE=0
+# install.sh sets the memory limits from the machine's size, in tako-schedule@.service.d/10-memory.conf.
+TasksMax=2048
+KillMode=control-group
+# A job that runs out of memory fails with its output. The default ends the whole worker with it.
+OOMPolicy=continue
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

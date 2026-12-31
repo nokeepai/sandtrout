@@ -1,0 +1,773 @@
+#!/usr/bin/python3 -I
+"""A durable, serial queue for one Linux account. All timestamps are Unix seconds."""
+
+import argparse
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shutil
+import signal
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+import zoneinfo
+
+# -I excludes the working directory. Only load the sibling modules installed by root.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tako_automation as automation
+import tako_discussion as discussion
+
+HOME = Path.home().resolve()
+DATA = HOME / ".tako-schedule"
+LOG_BYTES = 65536
+HISTORY = 20
+MAX_JOBS = 100
+MOST_FAILURES = 3
+WEEK = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+A_DAY = 1440
+RUN_FIELDS = "id, started_at, finished_at, state, exit_code"
+
+
+def validate_name(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", name):
+        raise ValueError("Use a lowercase job name starting with a letter, up to 48 characters")
+    return name
+
+
+def workdir(cwd):
+    if not isinstance(cwd, str) or not cwd or Path(cwd).is_absolute():
+        raise ValueError("cwd must be a directory relative to your home")
+    path = (HOME / cwd).resolve(strict=True)
+    if not path.is_relative_to(HOME) or not path.is_dir():
+        raise ValueError("cwd must point to a directory under your home")
+    return path
+
+
+def projects():
+    """On explicit request, suggest visible Git roots directly under this account's ~/work."""
+    folders = []
+    root = HOME / "work"
+    if root.is_symlink():
+        raise ValueError("The work folder is a link. Enter the project folder yourself.")
+    if not root.exists():
+        return {"folders": folders, "truncated": False}
+    # Do not follow directory links, read Git config or run commands in any repo.
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with os.scandir(directory) as entries:
+            for count, item in enumerate(entries):
+                if count == 1000 or len(folders) == 100:
+                    return {"folders": sorted(folders), "truncated": True}
+                if (item.name.startswith(".") or not item.name.isprintable() or item.name != item.name.strip()
+                        or not item.is_dir(follow_symlinks=False)):
+                    continue
+                try:
+                    project = os.open(item.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                    try:
+                        marker = os.stat(".git", dir_fd=project, follow_symlinks=False)
+                        if stat.S_ISDIR(marker.st_mode) or stat.S_ISREG(marker.st_mode):
+                            folders.append("work/" + item.name)
+                    finally:
+                        os.close(project)
+                except (FileNotFoundError, NotADirectoryError, PermissionError):
+                    continue
+    finally:
+        os.close(directory)
+    return {"folders": sorted(folders), "truncated": False}
+
+
+def read_setup():
+    """Projects and sign-ins, and for one folder whether a task could start there."""
+    import tako_projects
+    asked = read_input()
+    if not isinstance(asked, dict) or set(asked) - {"cwd"}:
+        raise ValueError("Provide only the folder to check")
+    state = None
+    if "cwd" in asked:
+        try:
+            state = tako_projects.folder_state(workdir(asked["cwd"]))
+        except (FileNotFoundError, NotADirectoryError):
+            state = "missing"
+    return tako_projects.setup(projects(), state)
+
+
+def read_input():
+    raw = sys.stdin.buffer.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("Input exceeds 64 KiB")
+    return json.loads(raw)
+
+
+def time_of_day(when):
+    """A checked {"at": "09:00", "days": ["mon"], "zone": "Europe/Berlin"}."""
+    if not isinstance(when, dict) or set(when) != {"at", "days", "zone"}:
+        raise ValueError("when needs at, days and zone")
+    if not isinstance(when["at"], str) or not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", when["at"]):
+        raise ValueError("at must be a time from 00:00 to 23:59")
+    days = when["days"]
+    if not isinstance(days, list) or not days or any(day not in WEEK for day in days) or len(set(days)) != len(days):
+        raise ValueError("days must name each day once: " + ", ".join(WEEK))
+    time_zone(when["zone"])
+    return {"at": when["at"], "days": [day for day in WEEK if day in days], "zone": when["zone"]}
+
+
+def time_zone(name):
+    try:
+        # Only names from the system's list. Others could point at any file.
+        if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*", name) and len(name) <= 60:
+            return zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, OSError, ValueError):
+        pass
+    raise ValueError(f"Unknown time zone {str(name)[:60]}. Use one like Europe/Berlin")
+
+
+def instant(day, hour, minute, zone):
+    """When the clocks there show this time. A doubled one counts once, the first. A skipped one becomes the
+    first moment after the gap."""
+    local = datetime.datetime.combine(day, datetime.time(hour, minute), zone)
+    first, second = int(local.timestamp()), int(local.replace(fold=1).timestamp())
+    if second >= first:
+        return first
+    # Skipped: the two readings lie on both sides of the jump.
+    after = datetime.datetime.fromtimestamp(first, zone).utcoffset()
+    return next(moment for moment in range(second, first + 1, 60)
+                if datetime.datetime.fromtimestamp(moment, zone).utcoffset() == after)
+
+
+def time_of(job):
+    """Its time of day, if it has one. The scheduler of 0.2.0 leaves `when` alone, so after going back to it and
+    changing the interval there, the interval is what the owner said last."""
+    return job.get("when") if job["every_minutes"] == A_DAY else None
+
+
+def following(job, now, due=None):
+    """The next run after now. An interval keeps its rhythm from `due`; a time of day follows the clocks."""
+    when = time_of(job)
+    if when is None:
+        interval = 60 * job["every_minutes"]
+        return now + interval if due is None else due + (1 + (now - due) // interval) * interval
+    zone = time_zone(when["zone"])
+    hour, minute = (int(part) for part in when["at"].split(":"))
+    today = datetime.datetime.fromtimestamp(now, zone).date()
+    # Yesterday too: a time skipped at midnight falls on the next date. Ten days ahead pass any one weekday.
+    for ahead in range(-1, 10):
+        day = today + datetime.timedelta(days=ahead)
+        if WEEK[day.weekday()] in when["days"] and (moment := instant(day, hour, minute, zone)) > now:
+            return moment
+    raise ValueError("This time never comes")
+
+
+def read_job():
+    job = read_input()
+    required = {"name", "cwd", "argv"}
+    if not isinstance(job, dict) or not required.issubset(job) or ("every_minutes" in job) == ("when" in job):
+        raise ValueError("Required fields are name, cwd, argv and either every_minutes or when")
+    if job.keys() - required - {"every_minutes", "when", "enabled", "timeout_seconds", "stdin", "automation"}:
+        raise ValueError("Unknown fields in job definition")
+    validate_name(job["name"])
+    workdir(job["cwd"])
+    if "when" in job:
+        # A client that doesn't know `when` yet still reads a task that runs about daily.
+        job.update(when=time_of_day(job["when"]), every_minutes=A_DAY)
+    job.setdefault("timeout_seconds", 900)
+    job.setdefault("enabled", False)
+    job.setdefault("stdin", "")
+    for field, maximum in (("every_minutes", 525600), ("timeout_seconds", 86400)):
+        value = job[field]
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise ValueError(f"{field} must be an integer from 1 to {maximum}")
+    if type(job["enabled"]) is not bool or not isinstance(job["stdin"], str):
+        raise ValueError("enabled must be a boolean and stdin a string")
+    if "automation" in job:
+        automation.prepare(job)
+        if "goal" in job["automation"]:
+            import tako_projects
+            tako_projects.require_project(workdir(job["cwd"]))
+        if "mobile" in job["automation"].get("goal", {}):
+            import tako_pages
+            tako_pages.verify(workdir(job["cwd"]), job["automation"]["goal"]["mobile"])
+        return job
+    argv = job["argv"]
+    if (not isinstance(argv, list) or not argv or
+            any(not isinstance(a, str) or "\0" in a for a in argv) or not argv[0]):
+        raise ValueError("argv must be a list of strings starting with the executable")
+    return job
+
+
+def database():
+    DATA.mkdir(mode=0o700, exist_ok=True)
+    if DATA.is_symlink() or DATA.stat().st_uid != os.getuid() or DATA.stat().st_mode & 0o077:
+        raise ValueError(f"{DATA} must be your own private directory (mode 0700)")
+    db = sqlite3.connect(DATA / "queue.db", timeout=5, isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS jobs (
+            name TEXT PRIMARY KEY, config TEXT NOT NULL, next_at INTEGER, queued_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            started_at INTEGER NOT NULL, finished_at INTEGER, state TEXT NOT NULL,
+            exit_code INTEGER, log TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS recent ON runs(name, id);
+    """)
+    automation.migrate(db)
+    if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+        with transaction(db):
+            for row in db.execute("SELECT name,config FROM jobs").fetchall():
+                job = json.loads(row["config"])
+                if "control_id" not in job:
+                    job["control_id"] = uuid.uuid4().hex
+                    db.execute("UPDATE jobs SET config=? WHERE name=?", (json.dumps(job), row["name"]))
+            db.execute("PRAGMA user_version=1")
+    return db
+
+
+@contextlib.contextmanager
+def transaction(db):
+    # Claims, edits and manual starts must observe each other, even across SSH connections.
+    db.execute("BEGIN IMMEDIATE")
+    with db:
+        yield
+
+
+def lookup(db, name):
+    row = db.execute("SELECT * FROM jobs WHERE name = ?", (name,)).fetchone()
+    if not row:
+        raise ValueError(f"No job named {name}")
+    return row
+
+
+def history(db, name, limit=HISTORY):
+    rows = db.execute(f"SELECT {RUN_FIELDS} FROM runs WHERE name=? ORDER BY id DESC LIMIT ?",
+                      (name, limit))
+    runs = [dict(row) for row in rows]
+    for run in runs:
+        phase = automation.goal_phase(db, run["id"], run["state"])
+        if phase:
+            run["goal"] = phase
+    return runs
+
+
+def control_token(job, row, recent):
+    if not job.get("control_id"):
+        return None
+    # A delayed action must not start a replacement, cancel a different queued
+    # run or change a timer the owner has since edited from another client.
+    return f"{job['control_id']}-{row['next_at']}-{row['queued_at']}-{recent[0]['id'] if recent else 0}"
+
+
+def summary(db, row):
+    job = json.loads(row["config"])
+    notice_enabled(job, row["next_at"])
+    recent = history(db, job["name"], 1)
+    spec = job.get("automation")
+    mode = "command"
+    if spec:
+        mode = "goal" if "goal" in spec else "climb" if "climb" in spec else "agent"
+    attempts = spec["goal"]["attempts"] if mode == "goal" else None
+    question = discussion.outstanding(db, job["name"]) if spec else None
+    return dict(name=job["name"], mode=mode, cwd=job["cwd"], every_minutes=job["every_minutes"],
+                when=time_of(job), failures=job.get("failures", 0), paused_by_failures=bool(job.get("paused_by_failures")),
+                mobile=mode == "goal" and "mobile" in spec["goal"],
+                seen=bool(recent and job.get("seen_run") == recent[0]["id"]),
+                control_id=control_token(job, row, recent), attempts=attempts,
+                question_run=question["run_id"] if question else None,
+                timeout_seconds=job["timeout_seconds"], enabled=row["next_at"] is not None,
+                queued=row["queued_at"] is not None, next_at=row["next_at"],
+                last_run=recent[0] if recent else None)
+
+
+def busy(db, name):
+    return db.execute("SELECT id FROM runs WHERE name=? AND state='running'", (name,)).fetchone()
+
+
+def put(db, job, now, *, create_only=False):
+    name = job["name"]
+    existing = db.execute("SELECT queued_at,config FROM jobs WHERE name=?", (name,)).fetchone()
+    if existing and create_only:
+        raise ValueError("A job with that name already exists")
+    if existing and ("automation" in job or "automation" in json.loads(existing["config"])):
+        raise ValueError("Use a new task name or edit the existing automation brief")
+    if existing and (existing["queued_at"] is not None or busy(db, name)):
+        raise ValueError("Wait for the queued or running job before replacing it")
+    if not existing and db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] >= MAX_JOBS:
+        raise ValueError("Job limit reached")
+    due = following(job, now) if job.pop("enabled") else None
+    job["control_id"] = uuid.uuid4().hex
+    db.execute("INSERT OR REPLACE INTO jobs (name,config,next_at) VALUES (?,?,?)",
+               (name, json.dumps(job), due))
+    return summary(db, lookup(db, name))
+
+
+def change(db, action, name, now):
+    job = summary(db, lookup(db, name))
+    if action == "run":
+        if job["queued"] or busy(db, name):
+            raise ValueError("This job is already queued or running")
+        db.execute("UPDATE jobs SET queued_at=? WHERE name=?", (now, name))
+    elif action == "enable" and not job["enabled"]:
+        config = json.loads(lookup(db, name)["config"])
+        start_counting(config)
+        db.execute("UPDATE jobs SET config=?,next_at=? WHERE name=?", (json.dumps(config), following(config, now), name))
+    elif action == "disable":
+        db.execute("UPDATE jobs SET next_at=NULL, queued_at=NULL WHERE name=?", (name,))
+    elif action == "stop":
+        stop(db, name)
+    elif action == "remove":
+        if discussion.outstanding(db, name):
+            raise ValueError("Cancel the outstanding question before removing this task.")
+        if job["enabled"] or job["queued"] or busy(db, name):
+            raise ValueError("Disable the job and wait for it to finish before removing it")
+        db.execute("DELETE FROM jobs WHERE name=?", (name,))
+        db.execute("DELETE FROM runs WHERE name=?", (name,))
+        db.execute("DELETE FROM events WHERE name=?", (name,))
+        return {"removed": name}
+    return summary(db, lookup(db, name))
+
+
+def start_counting(job):
+    """The owner looked at the task, so it gets its full number of tries again."""
+    job.pop("failures", None)
+    job.pop("paused_by_failures", None)
+
+
+def notice_enabled(job, next_at):
+    """The scheduler of 0.2.0 turns a task on without knowing that failures had paused it."""
+    if next_at is not None and job.get("paused_by_failures"):
+        start_counting(job)
+
+
+def spool(run_id, kind):
+    return DATA / f"run-{run_id}.{kind}"
+
+
+def stop(db, name):
+    """Ask the worker to end a running command. An agent's run is stopped in its conversation."""
+    run = busy(db, name)
+    if not run:
+        raise ValueError("This job isn't running")
+    if "automation" in json.loads(lookup(db, name)["config"]):
+        raise ValueError("Stop this run from its conversation")
+    spool(run["id"], "stop").touch(mode=0o600)
+
+
+def revise(job, data, due, now):
+    goal = job.get("automation", {}).get("goal")
+    if not isinstance(data.get("when", {}), (dict, type(None))):
+        raise ValueError("when needs at, days and zone")
+    if time_of(job) and "when" not in data:
+        # From a client that shows this task as a daily one. Taking its interval would lose the time.
+        raise ValueError("This task runs at a time of day. Update Tako to edit its schedule.")
+    timing = {"when"} if data.get("when") is not None else {"when", "every_minutes"} & (set(data) | {"every_minutes"})
+    fields = {"action", "control_id", "timeout_seconds"} | timing
+    if goal is not None:
+        fields.add("attempts")
+    if set(data) != fields:
+        raise ValueError("Provide only the timer settings for this task")
+    if goal is not None:
+        from tako_goal import validate
+        validate({"attempts": data["attempts"]})
+        goal["attempts"] = data["attempts"]
+    if due is not None and due <= now:
+        raise ValueError("This task is due. Wait for this run before editing its schedule.")
+    when = time_of_day(data["when"]) if data.get("when") is not None else None
+    every = A_DAY if when else data["every_minutes"]
+    for field, value, maximum in (("every_minutes", every, 525600), ("timeout_seconds", data["timeout_seconds"], 86400)):
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise ValueError(f"{field} must be an integer from 1 to {maximum}")
+    is_new = (when, every) != (time_of(job), job["every_minutes"])
+    job.pop("when", None)
+    job.update(every_minutes=every, timeout_seconds=data["timeout_seconds"], **({"when": when} if when else {}))
+    start_counting(job)
+    if due is not None and is_new:
+        due = following(job, now)
+    return due
+
+
+def manage(db, name, data, now):
+    row = lookup(db, name)
+    current = summary(db, row)
+    if not isinstance(data, dict) or not current["control_id"] or data.get("control_id") != current["control_id"]:
+        raise ValueError("This task changed. Refresh and review its settings.")
+    job = json.loads(row["config"])
+    action = data.get("action")
+    due, queued = row["next_at"], row["queued_at"]
+    if action == "schedule":
+        if queued is not None or busy(db, name):
+            raise ValueError("Wait for the queued or running task before editing its schedule.")
+        due = revise(job, data, due, now)
+    elif set(data) != {"action", "control_id"}:
+        raise ValueError("Unexpected controls")
+    elif action in ("seen", "unseen"):
+        # Pin the acknowledgement to one completed result. The version includes
+        # its run ID, so a stale button can never hide a newer failure.
+        run = current["last_run"]
+        if not run or run["state"] == "running" or current["seen"] == (action == "seen"):
+            raise ValueError("Refresh the task list before marking a result.")
+        if action == "seen":
+            job["seen_run"] = run["id"]
+        else:
+            job.pop("seen_run", None)
+    elif action == "run" and queued is None and not busy(db, name):
+        queued = now
+    elif action == "stop" and busy(db, name):
+        stop(db, name)
+    elif action == "cancel" and queued is not None:
+        queued = None
+    elif action == "enable" and due is None:
+        start_counting(job)
+        due = following(job, now)
+    elif action == "disable" and due is not None:
+        # Pausing the timer must not discard a separate manual request.
+        due = None
+    else:
+        raise ValueError("This action is no longer available. Refresh the task list.")
+    job["control_id"] = uuid.uuid4().hex
+    db.execute("UPDATE jobs SET config=?,next_at=?,queued_at=? WHERE name=?",
+               (json.dumps(job), due, queued, name))
+    return summary(db, lookup(db, name))
+
+
+def query(db, action, name):
+    if action == "list":
+        jobs = [summary(db, row) for row in db.execute("SELECT * FROM jobs ORDER BY name")]
+        return {"worker_online": online(), "jobs": jobs}
+    job = summary(db, lookup(db, name))
+    if action == "status":
+        return {"job": job, "history": history(db, name)}
+    row = db.execute(f"SELECT {RUN_FIELDS},log FROM runs WHERE name=? ORDER BY id DESC LIMIT 1",
+                     (name,)).fetchone()
+    run = dict(row) if row else {}
+    log = run.pop("log", "")
+    return {"name": name, "run": run or None, "log": log}
+
+
+def claim(db, now):
+    with transaction(db):
+        row = db.execute("""
+            SELECT * FROM jobs WHERE queued_at IS NOT NULL OR next_at<=?
+            ORDER BY coalesce(queued_at, next_at), name LIMIT 1
+        """, (now,)).fetchone()
+        expires = db.execute("SELECT id FROM runs WHERE name=? ORDER BY id DESC LIMIT 1 OFFSET ?",
+                             (row["name"], HISTORY - 1)).fetchone() if row else None
+        question = discussion.next_question(db, expires["id"] if expires else None)
+        # Oldest first. A question on the oldest retained run of the same job must
+        # finish before it can be evicted by its next run.
+        if question:
+            due = (row["queued_at"] or row["next_at"]) if row else None
+            oldest = expires and expires["id"] == question["run_id"]
+            if due is None or question["created"] < due or oldest:
+                db.execute("UPDATE events SET state='answering' WHERE id=?", (question["id"],))
+                return question["run_id"], None, question["id"]
+        if not row:
+            return None
+        name = row["name"]
+        db.execute("UPDATE jobs SET queued_at=NULL WHERE name=?", (name,))
+        run = db.execute("INSERT INTO runs (name,started_at,state) VALUES (?,?,'running')",
+                         (name, now))
+        job = json.loads(row["config"])
+        if "automation" in job:
+            automation.claim(db, job, run.lastrowid)
+        return run.lastrowid, job, None
+
+
+def finish(db, run_id, name, now, state, code, log):
+    with transaction(db):
+        if automation.stopped(db, run_id):
+            state, code, log = "interrupted", None, "Stopped by owner. Partial results discarded."
+        row = lookup(db, name)
+        job = json.loads(row["config"])
+        due, said = next_after(job, row["next_at"], now, state)
+        log += said
+        db.execute("UPDATE runs SET finished_at=?,state=?,exit_code=?,log=? WHERE id=?",
+                   (now, state, code, log, run_id))
+        db.execute("""DELETE FROM runs WHERE name=? AND id NOT IN
+                   (SELECT id FROM runs WHERE name=? ORDER BY id DESC LIMIT ?)""",
+                   (name, name, HISTORY))
+        automation.finish(db, name, run_id)
+        db.execute("UPDATE jobs SET config=?,next_at=? WHERE name=?", (json.dumps(job), due, name))
+
+
+def next_after(job, due, now, state):
+    """When it runs again, and what to add to the log. Notes a failure in the job; the third in a row pauses it."""
+    notice_enabled(job, due)
+    if state == "succeeded":
+        job.pop("failures", None)
+    elif state in ("failed", "timed_out"):  # one that was stopped says nothing about the task
+        job["failures"] = job.get("failures", 0) + 1
+    if due is None:
+        return None, ""
+    if job.get("failures", 0) >= MOST_FAILURES:
+        job["paused_by_failures"] = True
+        return None, f"\nPaused after {job['failures']} failures in a row. Turn it on again once it is fixed."
+    if due > now:
+        return due, ""  # a run by hand doesn't move the next one
+    try:
+        return following(job, now, due), ""  # what was missed is skipped
+    except ValueError as error:
+        return None, f"\nPaused: {error}"
+
+
+def capture(process, timeout, run_id):
+    """The command's end and the tail of its output. The tail is also kept on disk while it runs,
+    since a guest that restarts takes this process along."""
+    stopping, kept = spool(run_id, "stop"), spool(run_id, "log")
+    stopped, saved, unsaved = False, time.monotonic(), False
+    deadline = time.monotonic() + timeout
+    tail = bytearray()
+    timed_out = False
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        os.set_blocking(process.stdout.fileno(), False)
+        while process.poll() is None:
+            left = deadline - time.monotonic()
+            stopped = stopping.exists()
+            if left <= 0 or stopped:
+                # Only signal the group started below while we still own the child PID.
+                timed_out = not stopped
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                break
+            if selector.select(min(0.1, left)):
+                data = process.stdout.read(LOG_BYTES)
+                if data:
+                    tail.extend(data)
+                    del tail[:-LOG_BYTES]
+                    unsaved = True
+                else:
+                    selector.unregister(process.stdout)
+            if unsaved and time.monotonic() - saved >= 1:
+                saved, unsaved = time.monotonic(), False
+                with contextlib.suppress(OSError):
+                    kept.write_bytes(tail)
+        code = process.wait()
+        # A descendant may hold the pipe open. Never wait for EOF after the command exits.
+        tail.extend(process.stdout.read(LOG_BYTES) or b"")
+    log = bytes(tail[-LOG_BYTES:]).decode("utf-8", errors="replace")
+    if stopped:
+        return "interrupted", None, log + "\nStopped by owner."
+    state = "timed_out" if timed_out else ("succeeded" if code == 0 else "failed")
+    return state, code, log
+
+
+def execute(db, job, run_id):
+    try:
+        cwd = workdir(job["cwd"])
+        if "automation" in job:
+            return automation.execute(db, job, run_id, cwd)
+        with tempfile.TemporaryFile() as stdin:
+            stdin.write(job["stdin"].encode("utf-8"))
+            stdin.seek(0)
+            with subprocess.Popen(job["argv"], cwd=cwd, stdin=stdin, bufsize=0,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  start_new_session=True) as process:
+                return capture(process, job["timeout_seconds"], run_id)
+    except (OSError, ValueError) as exc:
+        return "failed", None, str(exc)
+
+
+def online():
+    # A file left on disk is insufficient; a live worker must still own the lock.
+    with (DATA / "worker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
+def adopt_children():
+    # Linux reparents even setsid() descendants to this single-job worker.
+    if not sys.platform.startswith("linux"):
+        return None
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), "Cannot supervise child processes")
+    children = Path(f"/proc/self/task/{os.getpid()}/children")
+    children.read_text()
+    return children
+
+
+def reap_children(children):
+    if children is None:
+        return
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            if os.waitpid(-1, os.WNOHANG)[0]:
+                continue
+        except ChildProcessError:
+            return
+        if time.monotonic() >= deadline:
+            raise OSError("Cannot confirm job cleanup. Restart the worker before continuing.")
+        # Only our direct children. Their PIDs cannot be reused until we reap them.
+        for pid in children.read_text().split():
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
+        time.sleep(0.02)
+
+
+def save(db, run_id, name, result):
+    """The work is done, and only the disk can lose it now: keep the result until there is room."""
+    state, code, log = result
+    late = False
+    while True:
+        try:
+            finish(db, run_id, name, int(time.time()), state, code, log)
+            break
+        except sqlite3.OperationalError as error:
+            if not late:
+                late = True
+                print(f"Can't save the result of {name}: {error}. Trying until it can be written.", file=sys.stderr, flush=True)
+                log += f"\nThis result was saved late: {error}."
+            time.sleep(1)
+    clear(run_id)
+
+
+def clear(run_id):
+    for kind in ("stop", "log"):
+        with contextlib.suppress(OSError):
+            spool(run_id, kind).unlink(missing_ok=True)
+
+
+def recover(db):
+    """What a worker that was killed left behind. Only the owner of the lock may look."""
+    # A crash after an external side effect must not cause a second run on restart.
+    with transaction(db):
+        discussion.recover(db)
+    for row in db.execute("SELECT id,name FROM runs WHERE state='running'").fetchall():
+        said = b""
+        with contextlib.suppress(OSError):
+            said = spool(row["id"], "log").read_bytes()[-LOG_BYTES:]
+        log = "Worker restarted. Check the previous command's effects before retrying."
+        if said:
+            log += "\nIts output until then:\n" + said.decode("utf-8", errors="replace")
+        save(db, row["id"], row["name"], ("interrupted", None, log))
+    # Each is a private Codex folder of a run that can't end by itself any more.
+    for folder in DATA.glob("codex-*"):
+        if folder.is_dir() and not folder.is_symlink():
+            shutil.rmtree(folder, ignore_errors=True)
+    for file in DATA.glob("run-*"):
+        file.unlink(missing_ok=True)
+
+
+def worker(db, once):
+    children = adopt_children()
+    with (DATA / "worker.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Worker already running for this account") from None
+        recover(db)
+        while True:
+            work = claim(db, int(time.time()))
+            if work:
+                run_id, job, question = work
+                try:
+                    if question is not None:
+                        result = discussion.answer(db, run_id, question)
+                    else:
+                        result = execute(db, job, run_id)
+                finally:
+                    reap_children(children)
+                if question is not None:
+                    with transaction(db):
+                        discussion.finish(db, run_id, question, *result)
+                else:
+                    save(db, run_id, job["name"], result)
+            if once:
+                return {"ran": bool(work)}
+            if not work:
+                time.sleep(2)
+
+
+def read_thread(db, row, selected=None):
+    config = json.loads(row["config"])
+    info = automation.thread(db, config, history(db, config["name"]), online(), selected)
+    info["control_id"] = control_token(config, row, info["history"])
+    info["queued"] = row["queued_at"] is not None
+    if not info["history"]:
+        # The conversation can start an unused task without sending a
+        # synthetic note. Pin it to exactly the settings on screen.
+        info["first_run"] = summary(db, row)
+    return info
+
+
+def deliver(db, name, message):
+    row = lookup(db, name)
+    starts = isinstance(message, dict) and message.get("scope") == "ask"
+    version = summary(db, row)["control_id"] if starts else None
+    reply = automation.direct(db, json.loads(row["config"]), message, version)
+    # Acknowledge the accepted request and render its receipt without a second
+    # SSH handshake. Read the updated controls and queue in the same transaction.
+    if message.get("include_thread") is True:
+        selected = message.get("run_id") if message["scope"] in discussion.SCOPES else None
+        reply["thread"] = read_thread(db, lookup(db, name), selected)
+    return reply
+
+
+def main():
+    os.umask(0o077)
+    if os.getuid() == 0:
+        raise ValueError("Use your unprivileged automation account")
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("serve").add_argument("--once", action="store_true")
+    commands.add_parser("list")
+    commands.add_parser("projects", help="List Git folders directly under ~/work")
+    commands.add_parser("setup", help="List projects and sign-ins, and check one folder")
+    commands.add_parser("copy", help="Copy one GitHub project into a new folder under ~/work")
+    commands.add_parser("create", help="Add a new job without overwriting another job")
+    commands.add_parser("put", help="Read one JSON job definition on standard input")
+    thread = commands.add_parser("thread")
+    thread.add_argument("name")
+    thread.add_argument("run_id", type=int, nargs="?")
+    for name in ("status", "logs", "run", "stop", "enable", "disable", "remove", "direct", "manage"):
+        commands.add_parser(name).add_argument("name")
+    args = parser.parse_args()
+    if args.action == "projects":
+        import tako_pages
+        return tako_pages.available(projects())
+    if args.action == "setup":
+        return read_setup()
+    if args.action == "copy":
+        import tako_projects
+        return tako_projects.copy(read_input())
+    if hasattr(args, "name"):
+        validate_name(args.name)
+    job = read_job() if args.action in ("put", "create") else None
+    message = read_input() if args.action in ("direct", "manage") else None
+    with contextlib.closing(database()) as db:
+        if args.action == "serve":
+            return worker(db, args.once)
+        with transaction(db):
+            if args.action == "manage":
+                return manage(db, args.name, message, int(time.time()))
+            if args.action == "thread":
+                return read_thread(db, lookup(db, args.name), args.run_id)
+            if args.action == "direct":
+                return deliver(db, args.name, message)
+            if job is not None:
+                return put(db, job, int(time.time()), create_only=args.action == "create")
+            if args.action in ("list", "status", "logs"):
+                return query(db, args.action, getattr(args, "name", None))
+            return change(db, args.action, args.name, int(time.time()))
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main()))
+    except (ValueError, OSError, sqlite3.Error, RecursionError) as err:
+        print(json.dumps({"error": str(err)}), file=sys.stderr)
+        sys.exit(1)

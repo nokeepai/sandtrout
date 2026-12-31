@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the two apps climb.yml compares, as Release, into <outdir>/base/Tako.app and
-# <outdir>/head/Tako.app. Head is the checkout as it is. Base is $BASE, else the merge base with
+# Builds the two apps climb.yml compares, as Release, into <outdir>/base/Sandtrout.app and
+# <outdir>/head/Sandtrout.app. Head is the checkout as it is. Base is $BASE, else the merge base with
 # origin/main (else head itself on a climb/aa… branch), plus the launch timing and main-thread
 # probe when it is older than them (instrument.patch), so both sides are measured the same way.
 # Says so when both have the same sources: an A/A run.
@@ -15,12 +15,12 @@ BASE_COMMIT=${CLIMB_BASE_COMMIT:-$("$HERE/base.sh")}
 if [ -z "${DIFFERENT_LIBS:-}" ]; then
   DIFFERENT_LIBS=false
   git diff --quiet "$BASE_COMMIT" "$HEAD_COMMIT" -- scripts/build-ghosttykit.sh scripts/ghostty-hidden.patch \
-    Resources/tako-defaults.conf Resources/tako-style.conf || DIFFERENT_LIBS=true
+    Resources/sandtrout-defaults.conf Resources/sandtrout-style.conf || DIFFERENT_LIBS=true
 fi
 echo "CLIMB_BASE_COMMIT=$BASE_COMMIT
 CLIMB_HEAD_COMMIT=$HEAD_COMMIT" > "$OUT/commits.env"
 
-PROBES=(Sources/Tako/Status/LaunchTiming.swift Sources/Tako/Status/MainThreadProbe.swift)
+PROBES=(Sources/Sandtrout/Status/LaunchTiming.swift Sources/Sandtrout/Status/MainThreadProbe.swift)
 # Both are built in the same folder, one after the other: a build carries its folder's path, so
 # different ones would make the same sources differ in size.
 TREE="$OUT/tree"
@@ -37,7 +37,7 @@ prepare() { # commit
 }
 
 build() { # name
-  local start=$SECONDS log="$OUT/build-$1.log" app="$TREE/build/DerivedData/Build/Products/Release/Tako.app"
+  local start=$SECONDS log="$OUT/build-$1.log" app="$TREE/build/DerivedData/Build/Products/Release/Sandtrout.app"
   local lib="$ROOT"
   if [ "$1" = base ] && [ "$DIFFERENT_LIBS" = true ]; then
     lib="$OUT/base-lib"
@@ -52,7 +52,7 @@ build() { # name
     cp -Rc "$lib/GhosttyKit.xcframework" "$TREE/"
     cp -Rc "$lib/Resources/ghostty" "$lib/Resources/terminfo" "$TREE/Resources/"
   fi
-  (cd "$TREE" && xcodegen generate >/dev/null && xcodebuild -project Tako.xcodeproj -scheme Tako -configuration Release \
+  (cd "$TREE" && xcodegen generate >/dev/null && xcodebuild -project Sandtrout.xcodeproj -scheme Sandtrout -configuration Release \
     -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO build) > "$log" 2>&1 \
     || { grep -E "error:|BUILD FAILED" "$log" | sort -u; exit 1; }
   grep -q "BUILD SUCCEEDED" "$log"

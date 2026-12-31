@@ -23,7 +23,7 @@ public final class CefMetalHostView: NSView, CefOSRHost {
         }
     }
 
-    /// The hosted offscreen browser, available once async creation completes. Tako patch: one in
+    /// The hosted offscreen browser, available once async creation completes. Sandtrout patch: one in
     /// another process when the view was made for it; its owner then opens and closes it.
     private(set) var browser: (any CefBrowserControl)?
     /// The browser when it is in this process.
@@ -79,7 +79,7 @@ public final class CefMetalHostView: NSView, CefOSRHost {
         var markedSelectionRange = NSRange(location: NSNotFound, length: 0)
         var setMarkedReplacement: NSRange?
         var unmarkTextCalled = false
-        /// Tako patch: what macOS makes of the key ("moveToLeftEndOfLine").
+        /// Sandtrout patch: what macOS makes of the key ("moveToLeftEndOfLine").
         var commands: [String] = []
     }
     var keyInput = KeyInputState()
@@ -103,7 +103,7 @@ public final class CefMetalHostView: NSView, CefOSRHost {
 
     // MARK: Init
 
-    /// Tako patch: a view for a browser in another process. Whoever hears from that one calls the
+    /// Sandtrout patch: a view for a browser in another process. Whoever hears from that one calls the
     /// `osr…` methods. Drag and drop, raw touches and an accessibility tree need a browser in this process.
     public convenience init(remote: any CefBrowserControl) {
         self.init(remoteBrowser: remote)
@@ -127,7 +127,7 @@ public final class CefMetalHostView: NSView, CefOSRHost {
         root.addSublayer(contentLayer)
         root.addSublayer(popupLayer)
         layer = root
-        // Tako patch: a page's dropdown can reach past its view. A cloud agent's must not draw over
+        // Sandtrout patch: a page's dropdown can reach past its view. A cloud agent's must not draw over
         // the address bar or another tile, which say whose page it is. Said by the view: AppKit sets
         // its layer's masksToBounds from this.
         clipsToBounds = isRemote
@@ -354,7 +354,7 @@ public final class CefMetalHostView: NSView, CefOSRHost {
     public func osrDidChangeCursor(_ cursor: CefCursorType) {
         currentCursor = cursor.nsCursor ?? .arrow
         window?.invalidateCursorRects(for: self)
-        // Tako patch: a page an agent drives changes its cursor too; the user's changes only over it.
+        // Sandtrout patch: a page an agent drives changes its cursor too; the user's changes only over it.
         guard let window, window.isKeyWindow, visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return }
         // Apply immediately, and make AppKit re-apply it via cursorUpdate(_:)
         // on subsequent mouse-moves (otherwise it reverts to the arrow).
@@ -592,7 +592,7 @@ extension CefMetalHostView: @preconcurrency NSTextInputClient {
         }
     }
 
-    /// Tako patch: upstream left these to AppKit, which finds nobody for them and beeps. Those that
+    /// Sandtrout patch: upstream left these to AppKit, which finds nobody for them and beeps. Those that
     /// insert (Tab, Return) are the page's to decide on, as in Chromium's own view.
     public override func doCommand(by selector: Selector) {
         let name = NSStringFromSelector(selector)
@@ -687,7 +687,7 @@ extension CefMetalHostView {
         }
     }
 
-    /// Tako patch: shows the menu and waits. The command chosen, or nil.
+    /// Sandtrout patch: shows the menu and waits. The command chosen, or nil.
     public func showContextMenu(_ items: [CefMenuItem], at viewPoint: CGPoint) -> Int? {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -711,7 +711,7 @@ extension CefMetalHostView {
     @objc private func contextMenuItemSelected(_ sender: NSMenuItem) { chosenContextMenuCommand = sender.tag }
 }
 
-/// Tako patch: one entry of a page's context menu.
+/// Sandtrout patch: one entry of a page's context menu.
 public struct CefMenuItem: Codable, Equatable, Sendable {
     public var label: String
     public var commandID: Int

@@ -11,7 +11,7 @@ ignore = set(os.environ.get("IGNORE", "").split())
 try:
     sessions = json.load(sys.stdin)
 except Exception:
-    print("(Tako not answering)"); sys.exit()
+    print("(Sandtrout not answering)"); sys.exit()
 for s in sessions:
     if s.get("kind") not in ("claude", "codex", "agy"):
         continue
@@ -26,9 +26,9 @@ for s in sessions:
 # Process ids of every running copy that shares this app's data, wherever it lives and under its
 # old names. Matches the app's own executable only, not ht or an editor with the path in its
 # arguments. A development copy with a data folder of its own (HT_HOME, scripts/run.sh) is left out.
-running_takos() {
-  # -a: pgrep leaves its own ancestors out otherwise, and this may run below a Tako.
-  for PID in $(pgrep -af "^/([^ ]*/)?(Tako|Kuronami|Hyperterm)\.app/Contents/MacOS/(Tako|Kuronami|Hyperterm)( |\$)" || true); do
+running_sandtrouts() {
+  # -a: pgrep leaves its own ancestors out otherwise, and this may run below a Sandtrout.
+  for PID in $(pgrep -af "^/([^ ]*/)?(Sandtrout|Tako|Kuronami|Hyperterm)\.app/Contents/MacOS/(Sandtrout|Tako|Kuronami|Hyperterm)( |\$)" || true); do  # rebrand:keep: every name it had
     ps eww -o command= -p "$PID" 2>/dev/null | grep -q " HT_HOME=" || echo "$PID"
   done
 }
@@ -45,17 +45,17 @@ wait_gone() {
   done
 }
 
-# quit_tako <ht quit command>: asks the running Tako to quit the way its menu does, so it saves its
+# quit_sandtrout <ht quit command>: asks the running Sandtrout to quit the way its menu does, so it saves its
 # list and stops its agents. 0 when it agreed, 75 when agents are mid-turn, 1 when it can't be asked.
-quit_tako() {
+quit_sandtrout() {
   if ANSWER=$("$@" 2>&1); then return 0; fi
   case "$ANSWER" in
     *"in the middle of something"*) echo "${ANSWER#ht: }"; return 75 ;;
     *"malformed or oversized request"*)
-      echo "The running Tako is older than 'ht quit', so macOS asks it to quit. Answer its question if it has one."
+      echo "The running Sandtrout is older than 'ht quit', so macOS asks it to quit. Answer its question if it has one."
       osascript -e 'tell application id "dev.hyperterm.app" to quit' >/dev/null 2>&1 && return 0
-      echo "macOS couldn't ask it. Quit Tako yourself (Command-Q)."; return 1 ;;
-    *) echo "Tako couldn't be asked to quit: ${ANSWER#ht: }"; return 1 ;;
+      echo "macOS couldn't ask it. Quit Sandtrout yourself (Command-Q)."; return 1 ;;
+    *) echo "Sandtrout couldn't be asked to quit: ${ANSWER#ht: }"; return 1 ;;
   esac
 }
 

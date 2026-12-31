@@ -6,16 +6,16 @@ let chromeDevtoolsMCP = "chrome-devtools-mcp@1.10.1"
 /// Of its files as npm has them (CloudBrowserProgram.digest). The same script writes it.
 let chromeDevtoolsMCPHash = "b39f3465742e5f87386e25e1728ee984b6d4428f89538bf45a9ed2d2b0712aa8"
 
-/// chrome-devtools-mcp's tools as Tako's agents are offered them. Every agent carries this list,
+/// chrome-devtools-mcp's tools as Sandtrout's agents are offered them. Every agent carries this list,
 /// so it says each thing once, leaves out what the schema already shows, and folds the profiling
 /// tools, which few turns need, into one.
 enum BrowserToolList {
     /// How the pages of agents on cloud boxes are tagged; a page can't change its tag.
     static let cloudTagPrefix = "cloud:"
 
-    static let instructions = "Each Tako agent has its own browser, shown to the user as a session. Tools act on yours unless you pass pageId, "
+    static let instructions = "Each Sandtrout maker has its own browser, shown to the user as a session. Tools act on yours unless you pass pageId, "
         + "so leave it out. new_page opens another tab and makes it the default; close_page closes only tabs you opened. "
-        + "list_pages names every Tako browser by @label: pass another agent's pageId only when you mean to use its browser."
+        + "list_pages names every Sandtrout browser by @label: pass another maker's pageId only when you mean to use its browser."
 
     struct Offered {
         var tools: [[String: Any]]
@@ -41,7 +41,7 @@ enum BrowserToolList {
 
     private static func shortened(_ tool: [String: Any], name: String, schema: [String: Any]) -> [String: Any] {
         var properties = schema["properties"] as? [String: Any] ?? [:]
-        // Tako opens tabs itself, always in the agent's own browser.
+        // Sandtrout opens tabs itself, always in the agent's own browser.
         if name == "new_page" { ["background", "isolatedContext", "timeout"].forEach { properties[$0] = nil } }
         for (key, value) in properties {
             guard var property = value as? [String: Any] else { continue }
@@ -65,7 +65,7 @@ enum BrowserToolList {
 
     private static let toolText = [
         "click": "Click an element.",
-        "close_page": "Close a tab you opened with new_page. Your first browser and other agents' stay open.",
+        "close_page": "Close a tab you opened with new_page. Your first browser and other makers' stay open.",
         "drag": "Drag one element onto another.",
         "emulate": "Set the page's viewport, color scheme, network, CPU, location, user agent or headers. This is how to change the page's size.",
         "evaluate_script": "Run a JavaScript function in the page and return its result as JSON.",
@@ -78,9 +78,9 @@ enum BrowserToolList {
         "hover": "Hover over an element.",
         "list_console_messages": "Console messages since the last navigation.",
         "list_network_requests": "Network requests since the last navigation.",
-        "list_pages": "Every open Tako browser: page number, address and @label.",
+        "list_pages": "Every open Sandtrout browser: page number, address and @label.",
         "navigate_page": "Go to a URL, or back, forward or reload.",
-        "new_page": "Open a new tab in your own Tako browser and load a URL. It becomes your default page.",
+        "new_page": "Open a new tab in your own Sandtrout browser and load a URL. It becomes your default page.",
         "press_key": "Press a key or combination, for what fill and type_text can't do (shortcuts, Enter, arrows).",
         "select_page": "Make a page the default for later calls.",
         "take_screenshot": "Screenshot of the page or one element.",
@@ -175,7 +175,7 @@ enum BrowserToolList {
     static func unfolded(_ params: [String: Any]) -> Result<[String: Any], MCPToolError> {
         switch params["name"] as? String {
         case "resize_page":
-            return .failure(MCPToolError(message: "a Tako browser has no window of its own to resize. Use emulate with viewport, e.g. \"1280x800x1\""))
+            return .failure(MCPToolError(message: "a Sandtrout browser has no window of its own to resize. Use emulate with viewport, e.g. \"1280x800x1\""))
         case "performance":
             var params = params, arguments = params["arguments"] as? [String: Any] ?? [:]
             guard let action = arguments.removeValue(forKey: "action") as? String, let tool = actions[action] else {
@@ -201,8 +201,8 @@ enum BrowserToolList {
     }
 }
 
-/// Which page number means which Tako browser. chrome-devtools-mcp numbers its pages afresh each
-/// time it starts, which Tako causes itself (a new tab), so a number the agent was told earlier can
+/// Which page number means which Sandtrout browser. chrome-devtools-mcp numbers its pages afresh each
+/// time it starts, which Sandtrout causes itself (a new tab), so a number the agent was told earlier can
 /// come to mean another agent's page. The number keeps the meaning it had when it was told.
 struct BrowserPages {
     /// The running server's numbers.
@@ -229,7 +229,7 @@ struct BrowserPages {
     }
 
     private func unknown(_ page: String) -> MCPToolError {
-        MCPToolError(message: "\(page) isn't an open Tako browser, or is still loading. Open now: \(listing). Leave out pageId to use your own")
+        MCPToolError(message: "\(page) isn't an open Sandtrout browser, or is still loading. Open now: \(listing). Leave out pageId to use your own")
     }
 
     var listing: String {

@@ -1,6 +1,6 @@
 import AppKit
 import CefSwiftUI
-@testable import Tako
+@testable import Sandtrout
 
 @MainActor
 final class Checks {
@@ -96,12 +96,12 @@ final class Checks {
         if took == nil { note("Chromium's pages: " + (await addresses())) }
         check(took != nil, "a cloud page shows in a tile", took.map { ms($0) + " from nothing" } ?? "title \(tile.model.title), problem \(tile.cloudPage?.problem ?? "none")")
         guard took != nil, let pid = CloudChromium.shared.pid else { return }
-        check(ProcessUsage.path(pid)?.hasSuffix("Tako.app/Contents/Frameworks/Tako Browser.app/Contents/MacOS/Tako Browser") == true, "it is painted by the Tako Browser.app inside Tako.app")
-        check(!AgentBrowser.shared.isRunning, "Tako's own Chromium didn't start for it")
+        check(ProcessUsage.path(pid)?.hasSuffix("Sandtrout.app/Contents/Frameworks/Sandtrout Browser.app/Contents/MacOS/Sandtrout Browser") == true, "it is painted by the Sandtrout Browser.app inside Sandtrout.app")
+        check(!AgentBrowser.shared.isRunning, "Sandtrout's own Chromium didn't start for it")
         guard let view = tile.first(CefMetalHostView.self) else { return check(false, "the tile has its view") }
         check(isGreen(view), "the picture in the tile is the page's", view.pixel(CGPoint(x: 500, y: 480)).map { String($0, radix: 16) } ?? "no picture")
         let wire = await wire(tile)
-        check(wire != nil, "an agent's tools reach the page")
+        check(wire != nil, "a maker's tools reach the page")
         let size = await wire?.run("innerWidth+' '+innerHeight") ?? ""
         check(size == "1000 598", "the page has the tile's size", size)
         tile.frame = half(0)
@@ -191,7 +191,7 @@ final class Checks {
         let ended = await until(20) { page.problem != nil }
         check(ended != nil && page.problem?.contains("which stored the most") == true, "full: its box's pages are closed and the tile says why", "\(ms(ended)), \(page.problem ?? "nothing")")
         _ = await filling
-        check(page.takeUntold() == page.problem, "full: its agent will hear it with the next answer")
+        check(page.takeUntold() == page.problem, "full: its maker will hear it with the next answer")
         let back = await until(5) { size() < before + 60 }
         check(back != nil && CloudChromium.shared.pid == pid, "full: the memory comes back and the browser stays, for the other boxes", "\(before) MB before, \(size()) MB now, \(ms(back))")
         page.reload()
@@ -213,7 +213,7 @@ final class Checks {
 
     func death() async {
         let stage = Stage(out: out), first = browser("hello.html", in: half(0), on: stage), second = browser("input.html", in: half(1), on: stage)
-        // One of the user's own, in Tako's own Chromium, which must not notice any of this.
+        // One of the user's own, in Sandtrout's own Chromium, which must not notice any of this.
         let ownStage = Stage(out: out, size: CGSize(width: 500, height: 400)), own = browser("hello.html", cloud: false, in: CGRect(x: 0, y: 0, width: 500, height: 400), on: ownStage)
         stage.window.makeKeyAndOrderFront(nil)
         let isReady = [await isUp(first, "hello"), await isUp(second, "input"), await isUp(own, "hello")].allSatisfy { $0 != nil }
@@ -226,7 +226,7 @@ final class Checks {
         check(told != nil, "killed: both tiles say so", "\(ms(told)), \(first.cloudPage?.problem ?? "nothing")")
         await rest(0.5)
         let held = hold.end()
-        check(held < 0.3, "killed: Tako's main thread goes on", "held up for \(ms(held)) at most")
+        check(held < 0.3, "killed: Sandtrout's main thread goes on", "held up for \(ms(held)) at most")
         stage.shoot("2-killed")
         check(await ownWire.run("1+1") == "2", "killed: the user's own page goes on")
         first.isHidden = true
@@ -252,7 +252,7 @@ final class Checks {
     private func floodTheGate(_ first: BrowserSurfaceView, _ second: BrowserSurfaceView) async {
         for tile in [first, second] where tile.cloudPage?.tab == nil { tile.cloudPage?.reload() }
         guard await until(30, { first.cloudPage?.tab != nil && second.cloudPage?.tab != nil }) != nil,
-              let stuck = await gated(first), let other = await gated(second) else { return check(false, "flood of the gate: two agents' tools are on their pages") }
+              let stuck = await gated(first), let other = await gated(second) else { return check(false, "flood of the gate: two makers' tools are on their pages") }
         await stuck.wire.send("Runtime.enable")
         stuck.wire.isDeaf = true
         first.model.load(URL(string: "http://localhost:\(Self.onBox)/flood.html?lines")!)
@@ -267,8 +267,8 @@ final class Checks {
             longest = max(longest, Date().timeIntervalSince(asked))
         }
         let grown = Double(most - before) / 1_048_576
-        check(grown < 100, "flood of the gate: Tako keeps none of it", String(format: "grew by %.0f MB, the browser process at most %.0f MB", grown, Double(theirs) / 1_048_576))
-        check(isAnswered && longest < 1, "flood of the gate: another agent's tools go on", ms(longest) + " at most")
+        check(grown < 100, "flood of the gate: Sandtrout keeps none of it", String(format: "grew by %.0f MB, the browser process at most %.0f MB", grown, Double(theirs) / 1_048_576))
+        check(isAnswered && longest < 1, "flood of the gate: another maker's tools go on", ms(longest) + " at most")
         for tools in [stuck, other] { tools.wire.close(); tools.gate.close() }
         first.model.load(URL(string: "http://localhost:\(Self.onBox)/hello.html")!)
         await rest(2)
@@ -286,7 +286,7 @@ final class Checks {
             tool?.isDeaf = true
         }
         first.model.load(URL(string: "http://localhost:\(Self.onBox)/flood.html?\(kind)")!)
-        // How long Tako's main thread is ever held up, and how large anything gets.
+        // How long Sandtrout's main thread is ever held up, and how large anything gets.
         var mine: UInt64 = 0, theirs: UInt64 = 0
         let hold = Hold()
         var stopped: Double?
@@ -308,8 +308,8 @@ final class Checks {
         check(isTold, "flood of \(kind): the other cloud page goes on or says why not", second.cloudPage?.problem ?? "goes on")
         let what = first.cloudPage?.problem ?? (first.model.terminated != nil ? "the page was stopped: \(first.cloudPage?.stop.detail ?? "")" : "the page still runs")
         note("flood of \(kind): " + (stopped.map { String(format: "after %.1f s ", $0) } ?? "") + what)
-        note(String(format: "flood of %@: Tako at most %.0f MB, the browser process %.0f MB", kind, Double(mine) / 1_048_576, Double(theirs) / 1_048_576))
-        check(longest < 0.5, "flood of \(kind): Tako's main thread goes on", "held up for \(ms(longest)) at most")
+        note(String(format: "flood of %@: Sandtrout at most %.0f MB, the browser process %.0f MB", kind, Double(mine) / 1_048_576, Double(theirs) / 1_048_576))
+        check(longest < 0.5, "flood of \(kind): Sandtrout's main thread goes on", "held up for \(ms(longest)) at most")
         let asked = Date(), answer = await ownWire.run("1+1")
         check(answer == "2" && Date().timeIntervalSince(asked) < 1, "flood of \(kind): the user's own page goes on", ms(Date().timeIntervalSince(asked)))
         // Ends the flood where nothing else did.

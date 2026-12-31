@@ -21,7 +21,7 @@ func mcpToolLane(_ name: String) -> MCPToolLane {
 }
 
 /// Runs an MCP server's tool calls off its read loop, so pings, cancellations and other calls are
-/// read while one waits. A cancelled call hangs up on Tako and is never answered, as MCP asks.
+/// read while one waits. A cancelled call hangs up on Sandtrout and is never answered, as MCP asks.
 final class MCPCallRunner: @unchecked Sendable {
     /// Does the call and returns its reply; `cancel` is what the call's requests are sent with.
     typealias Work = (_ cancel: ControlRequestCancel) -> [String: Any]?
@@ -29,7 +29,7 @@ final class MCPCallRunner: @unchecked Sendable {
     private let emit: ([String: Any]) -> Void
     private let lock = NSLock()
     private var open: [String: ControlRequestCancel] = [:]
-    private let ordered = DispatchQueue(label: "dev.tako.mcp.ordered")
+    private let ordered = DispatchQueue(label: "dev.sandtrout.mcp.ordered")
     /// Calls that were started and are quick to finish, which the end of input waits for.
     private let quick = DispatchGroup()
 

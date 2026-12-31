@@ -1,7 +1,7 @@
 import CCef
 import Foundation
 
-/// Tako patch: what makes a profile *fenced*. Every connection its pages make, whatever makes it
+/// Sandtrout patch: what makes a profile *fenced*. Every connection its pages make, whatever makes it
 /// (documents, redirects, subresources, workers, sockets), goes through one SOCKS5 proxy on this
 /// machine, which also looks the names up; nothing goes around it. Pages load over the web's own
 /// schemes only: no files, no app schemes.
@@ -99,7 +99,7 @@ final class CefFence: @unchecked Sendable {
             && set(context, "printing.enabled") { $0.pointee.set_bool?($0, 0) == 1 }
         guard rules else { return false }
         // The clipboard is the user's. (Chromium has no default to set for "sanitized" writes, and
-        // crashes when asked to; Tako stops those in the page.)
+        // crashes when asked to; Sandtrout stops those in the page.)
         context.pointee.set_content_setting?(context, nil, nil, CEF_CONTENT_SETTING_TYPE_CLIPBOARD_READ_WRITE, CEF_CONTENT_SETTING_VALUE_BLOCK)
         return true
     }

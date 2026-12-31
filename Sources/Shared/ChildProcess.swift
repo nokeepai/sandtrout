@@ -1,6 +1,6 @@
 import Foundation
 
-/// Runs a child process and waits for it to end, for Tako and `ht`.
+/// Runs a child process and waits for it to end, for Sandtrout and `ht`.
 ///
 /// `Process.waitUntilExit()` is not used: on the main thread it returned about 72 ms after the
 /// child had already gone (it naps in the run loop), and while it spins that loop other main-thread
@@ -94,7 +94,7 @@ enum ChildProcess {
         init() throws {
             var ends: [Int32] = [-1, -1]
             guard pipe(&ends) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EMFILE) }
-            // Not for the programs Tako starts meanwhile. One forked just before this line still
+            // Not for the programs Sandtrout starts meanwhile. One forked just before this line still
             // gets both, which is why `ended` writes instead of only closing.
             for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
             (descriptor, writeEnd) = (ends[0], ends[1])

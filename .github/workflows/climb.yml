@@ -44,11 +44,12 @@ jobs:
 
   measure:
     needs: [ghosttykit, baseline]
-    runs-on: ${{ vars.MACOS_26_RUNNER || 'macos-26' }}
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Xcode
@@ -93,7 +94,7 @@ jobs:
       - name: Restore Chromium
         uses: actions/cache/restore@v4
         with:
-          path: ~/Library/Caches/Tako/cef
+          path: ~/Library/Caches/Sandtrout/cef
           key: cef-${{ hashFiles('scripts/embed-cef.sh') }}
 
       - name: Build both sides
@@ -104,7 +105,7 @@ jobs:
 
       - name: Settle the machine
         run: |
-          # Tako's shell integration, which most users have, needs zsh as the login shell.
+          # Sandtrout's shell integration, which most users have, needs zsh as the login shell.
           sudo chsh -s /bin/zsh "$USER"
           sudo mdutil -a -i off >/dev/null 2>&1 || true
           caffeinate -dimsu -t 3600 &
@@ -116,7 +117,7 @@ jobs:
           export CLIMB_BASE_COMMIT CLIMB_HEAD_COMMIT
           # An A/A run also takes the slower look at idling long after launch.
           EXTRA=(); if grep -q "A/A" "$RUNNER_TEMP/climb/sides.txt"; then EXTRA=(-l); fi
-          scripts/climb/measure.sh -o out ${EXTRA[@]+"${EXTRA[@]}"} "$RUNNER_TEMP/climb/base/Tako.app" "$RUNNER_TEMP/climb/head/Tako.app"
+          scripts/climb/measure.sh -o out ${EXTRA[@]+"${EXTRA[@]}"} "$RUNNER_TEMP/climb/base/Sandtrout.app" "$RUNNER_TEMP/climb/head/Sandtrout.app"
 
       - name: Compare
         if: always()

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Wire protocol between the Tako app and the `ht` CLI / hooks / MCP bridge.
+/// Wire protocol between the Sandtrout app and the `ht` CLI / hooks / MCP bridge.
 /// One JSON object per line over a Unix domain socket, one request per connection.
 enum ControlCommand: String, Codable {
     case list          // list sessions
@@ -21,31 +21,31 @@ enum ControlCommand: String, Codable {
     case statusline    // Claude statusLine JSON (cost, context, rate limits)
     case subscribe     // channel long-poll from an agent's MCP server: returns queued messages
     case browser       // start the embedded browser if needed; text = its DevTools endpoint
-    case arrange       // Sumi arranges the view: text = layout, target = focus, tiles
-    case layouts       // Sumi's named layouts: text = save | restore | list, label = name
-    case watch         // Sumi hears when target finishes; text = its note for then
-    case history       // Sumi's closed sessions: text = list | reopen, targets for reopen
+    case arrange       // Naib arranges the view: text = layout, target = focus, tiles
+    case layouts       // Naib's named layouts: text = save | restore | list, label = name
+    case watch         // Naib hears when target finishes; text = its note for then
+    case history       // Naib's closed sessions: text = list | reopen, targets for reopen
     case heavy         // heavy-job slot: text = acquire (replies when granted; command names it) | place | release, pid = holder
-    case detach        // Sumi pops tiles into their own windows: text = out | back, targets
-    case machine       // Sumi and the steward: text = status | policy (count = agent cap, targets = pinned)
-    case delegate      // Sumi handles target's waits: text = handle | stop | list (label = scope, count, note)
-    case phoneMode     // Phone Mode, from the user or Sumi: text = on | off | status
-    case act           // Sumi acts on an agent: text = choose (options) | trust | signin | interrupt (hard)
+    case detach        // Naib pops tiles into their own windows: text = out | back, targets
+    case machine       // Naib and the steward: text = status | policy (count = agent cap, targets = pinned)
+    case delegate      // Naib handles target's waits: text = handle | stop | list (label = scope, count, note)
+    case phoneMode     // Phone Mode, from the user or Naib: text = on | off | status
+    case act           // Naib acts on an agent: text = choose (options) | trust | signin | interrupt (hard)
                        // | keys (keys) | type (text in label, submit) | restart | mode (mode)
-    case sumi          // Sumi's board and memory: text = standup | plan | remember | recall, payload = arguments JSON
+    case naib = "sumi" // Naib's board and memory: text = standup | plan | remember | recall, payload = arguments JSON
     // Worker coordination tools (MCPAgentTools):
     case wait          // block until target reaches text = done | needs-input | exited, or prints `pattern`
     case changes       // target's diff: text = branch | uncommitted, patch, paths
     case board         // the project's team board: text = read | note | claim | release
     case logs          // target's output filtered: pattern (grep), errors in submit, since, lines
     case result        // how the caller's task ended: text = done | blocked | question, label = summary, note = tests
-    // Sumi's on-demand cleanup:
-    case orphans       // processes Tako started whose terminal is gone: text = list | kill, targets = pids
-    case doctor        // Tako's health summary, for the user (`ht doctor`) or Sumi
-    // Tako Link, the user's side (`ht link`): text = status | on | off | name | pair | confirm | cancel
+    // Naib's on-demand cleanup:
+    case orphans       // processes Sandtrout started whose terminal is gone: text = list | kill, targets = pids
+    case doctor        // Sandtrout's health summary, for the user (`ht doctor`) or Naib
+    // Sandtrout Link, the user's side (`ht link`): text = status | on | off | name | pair | confirm | cancel
     // | unpair | approve | deny; label = name, peer or approval id; payload = edited text
     case link
-    case quit          // quits Tako the way its menu does (`ht quit`); submit = even with agents mid-turn
+    case quit          // quits Sandtrout the way its menu does (`ht quit`); submit = even with agents mid-turn
 }
 
 struct ControlRequest: Codable {
@@ -79,32 +79,41 @@ struct ControlRequest: Codable {
     var sentAt: UInt64?
     /// For `arrange`: the grid's tiles, as a tree of splits whose leaves are labels.
     var tiles: TileSpec?
-    /// For `new` from Sumi: how many agents take the same task.
+    /// For `new` from Naib: how many agents take the same task.
     var count: Int?
     /// For `new` from an agent: where the helper runs, mac or cloud (default: as its project is set).
     var place: String?
     /// For `new` in the cloud: what one yes is asked for, that is helpers in all for this task, the
     /// boxes they may use, and dollars today. From a worker only `helpers`, as a suggestion.
     var helpers: Int?
+    /// Those helpers by kind, so that one yes can cover several: ["codex": 1, "claude": 2].
+    var kinds: [String: Int]?
     var show: String?
+    /// The branch or commit on GitHub a cloud helper starts from.
+    var base: String?
+    /// The group a lead starts its helpers in, by name.
+    var group: String?
     var boxes: Int?
     var dollars: Double?
     /// For `history` reopen: labels or ids of closed sessions. For `wait`: several terminals.
     var targets: [String]?
     /// For `heavy`: the process holding the slot; it is released when that process exits.
     var pid: Int32?
-    /// For `delegate` handle: the user's instructions for Sumi.
+    /// An optional owner estimate for a current local job, independent of scheduling.
+    var jobRef: String?
+    var minutesLeft: Int?
+    /// For `delegate` handle: the user's instructions for Naib.
     var note: String?
-    /// From Sumi in Phone Mode: the user said yes to this (a request, a risky server) on their phone.
+    /// From Naib in Phone Mode: the user said yes to this (a request, a risky server) on their phone.
     var userApproved: Bool?
-    /// For `approve` from Sumi: which of the agent's requests the answer is for.
+    /// For `approve` from Naib: which of the agent's requests the answer is for.
     var requestID: String?
-    /// For Sumi's `act` and `close`: the user asked for this directly, in their own words, in the
-    /// turn Sumi is acting in. Tako checks that the turn was the user's (`turnFromUser`).
+    /// For Naib's `act` and `close`: the user asked for this directly, in their own words, in the
+    /// turn Naib is acting in. Sandtrout checks that the turn was the user's (`turnFromUser`).
     var userRequested: Bool?
-    /// For Sumi's `close` with `userRequested`: close even with work at risk; the user said so.
+    /// For Naib's `close` with `userRequested`: close even with work at risk; the user said so.
     var force: Bool?
-    /// For Sumi's `new`: seconds to wait for each agent to reach its prompt (0: don't wait).
+    /// For Naib's `new`: seconds to wait for each agent to reach its prompt (0: don't wait).
     var wait: Int?
     /// For `browser`: a page to open in the caller's browser (a URL, an address, or a file URL).
     var url: String?
@@ -131,10 +140,12 @@ struct ControlRequest: Codable {
     /// Names this call while it is open, so work held for it can end when its caller hangs up.
     /// Set by ControlServer; whatever a client sends here is overwritten.
     var call: String?
+    /// The terminal device the caller's session runs on, as the kernel says. Set like `call`.
+    var callerTTY: Int32?
 }
 
 /// The most agents one start_agent call may start on the same task.
-let sumiStartCap = 5
+let naibStartCap = 5
 
 /// A tile arrangement as an agent describes it: a leaf names a terminal, a split lays its
 /// children side by side (`row`) or stacked (`column`), sized by `sizes` (even when omitted).
@@ -164,12 +175,12 @@ struct SessionInfo: Codable, Equatable {
     var project: String?
     var branch: String?
     /// The agent behind the sidebar's box, which runs the user's other sessions.
-    var sumi: Bool?
+    var naib: Bool?
     /// Agents whose workspaces would conflict with this one's if merged, by label, with the files.
     var conflicts: [String: [String]]?
     /// The agent CLI quit to free memory; a message or keystroke resumes its conversation.
     var asleep: Bool?
-    /// Sumi handles its waits: "turn", "2 left", "until 14:05".
+    /// Naib handles its waits: "turn", "2 left", "until 14:05".
     var delegation: String? = nil
     /// Shown in its own window instead of the canvas.
     var detached: Bool? = nil
@@ -179,12 +190,18 @@ struct SessionInfo: Codable, Equatable {
     var claims: [String]? = nil
     /// The user's group it is in, as send_message takes it: "#research".
     var group: String? = nil
+    /// Where an agent runs, "server" or "mac"; nil from a Sandtrout that doesn't say.
+    var place: String? = nil
+    /// What a server agent changed there, in words, with its age when it isn't from now.
+    var changes: String? = nil
 
-    /// `sumi` keeps its old wire name, so an `ht` from before the rename still reads it.
+    var placeText: String? { place == "server" ? "on the server" : place == "mac" ? "on the Mac" : nil }
+
+    /// `naib` keeps its old wire name, so an `ht` from before the rename still reads it.
     enum CodingKeys: String, CodingKey {
         case id, label, kind, state, stateDetail, summary, title, cwd, command, ports, unread, agentSessionId
-        case labelSource, activity, project, branch, conflicts, asleep, delegation, detached, subagents, claims, group
-        case sumi = "organizer"
+        case labelSource, activity, project, branch, conflicts, asleep, delegation, detached, subagents, claims, group, place, changes
+        case naib = "organizer"
     }
 }
 
@@ -213,13 +230,22 @@ struct ControlResponse: Codable {
 }
 
 enum ControlPaths {
-    static let directoryName = ".tako"
-    /// The folder's name before the rename to Tako. The app moves it to ~/.tako at launch and
-    /// leaves a symlink here for good: PATH lines, git worktree metadata, saved sessions and
-    /// agent configs all hold absolute ~/.hyperterm paths.
-    static let legacyDirectoryName = ".hyperterm"
+    static let directoryName = ".sandtrout"
+    static let stateFileName = "sessions.json"
+    /// What shows that the app was used with a folder, the surest first. "." is the folder itself.
+    static let signsOfUse = [stateFileName, "organizer", "worktrees", "accounts", "."]
 
-    /// ~/.tako: short and space-free because these paths are typed into shells and embedded in
+    /// One start of the app writes an empty list; it says nothing about the user's work, so a list needs an entry. Only the
+    /// file's start is read, as `ht` asks this each time. One that can't be read counts.
+    static func shows(_ sign: String, in folder: URL) -> Bool {
+        let path = folder.path + "/" + sign
+        guard FileManager.default.fileExists(atPath: path) else { return false }
+        guard sign == stateFileName, let file = FileHandle(forReadingAtPath: path) else { return true }
+        defer { try? file.close() }
+        return (try? file.read(upToCount: 64))?.contains(UInt8(ascii: "{")) ?? false
+    }
+
+    /// ~/.sandtrout: short and space-free because these paths are typed into shells and embedded in
     /// agent configs. $HT_HOME moves it, so a dev build (scripts/run.sh) keeps its sessions,
     /// socket and browser profile apart from the installed app's.
     static var supportDirectory: URL {
@@ -227,23 +253,40 @@ enum ControlPaths {
                                 environment: ProcessInfo.processInfo.environment)
     }
 
-    /// The pre-rename folder in the user's home, whether it is still a folder or now a symlink.
-    static var legacySupportDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(legacyDirectoryName, isDirectory: true)
+    /// The folders of earlier names, newest first. The app moves the data at launch and leaves a link at each for
+    /// good: PATH lines, git worktree metadata, saved sessions and agent configs all hold those paths.
+    static func legacySupportDirectories(home: URL = FileManager.default.homeDirectoryForCurrentUser, current: String = directoryName) -> [URL] {
+        LegacyNames.dataFolders.filter { $0 != current }.map { home.appendingPathComponent($0, isDirectory: true) }
     }
 
-    /// Shared by the app and `ht`, so both find the same folder before and after the app's move:
-    /// a real ~/.hyperterm with no ~/.tako is an install the new app hasn't launched on yet.
-    static func resolveSupportDirectory(home: URL, environment: [String: String]) -> URL {
+    /// The data folder and each old path that leads to it. An old folder that is still one of its own isn't in it.
+    static let ownFolders: [String] = {
+        let current = supportDirectory, real = current.resolvingSymlinksInPath().path
+        return [current.path] + legacySupportDirectories().filter { $0.resolvingSymlinksInPath().path == real && $0.path != current.path }.map(\.path)
+    }()
+
+    /// Whether `path` is in one of the app's worktrees, under any name the data folder has had.
+    static func isInWorktrees(_ path: String, folders: [String] = ownFolders) -> Bool {
+        folders.contains { path.hasPrefix($0 + "/worktrees/") }
+    }
+
+    /// Every bin folder the app has had, to keep off PATH where the user's own programs are looked for.
+    static var binFolders: [String] {
+        ([supportDirectory] + legacySupportDirectories()).map { $0.appendingPathComponent("bin").path }
+    }
+
+    /// Shared by the app and `ht`, so both find the same folder before and after the app's move. The one with the saved
+    /// sessions wins: the user must never see an empty app while their data is under an older name. The wrappers look in
+    /// the same order (`AgentIntegration.wrapperPrelude`).
+    static func resolveSupportDirectory(home: URL, environment: [String: String], current name: String = directoryName) -> URL {
         if let env = environment["HT_HOME"], !env.isEmpty {
             return URL(fileURLWithPath: env, isDirectory: true)
         }
-        let current = home.appendingPathComponent(directoryName, isDirectory: true)
-        let legacy = home.appendingPathComponent(legacyDirectoryName, isDirectory: true)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: current.path) { return current }
-        let isSymlink = (try? fm.attributesOfItem(atPath: legacy.path)[.type] as? FileAttributeType) == .typeSymbolicLink
-        if !isSymlink, fm.fileExists(atPath: legacy.path) { return legacy }
+        let current = home.appendingPathComponent(name, isDirectory: true)
+        let folders = [current] + legacySupportDirectories(home: home, current: name)
+        for sign in signsOfUse {
+            if let used = folders.first(where: { shows(sign, in: $0) }) { return used }
+        }
         return current
     }
 
@@ -253,8 +296,8 @@ enum ControlPaths {
         return supportDirectory.appendingPathComponent("control.sock").path
     }
 
-    /// Sumi's own notes: the user's preferences, project folders and open threads.
-    static var sumiNotes: String {
+    /// Naib's own notes: the user's preferences, project folders and open threads.
+    static var naibNotes: String {
         supportDirectory.appendingPathComponent("organizer-notes.md").path
     }
 }

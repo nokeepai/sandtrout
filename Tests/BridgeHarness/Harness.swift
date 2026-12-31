@@ -82,7 +82,7 @@ func runChecks(scratch: String) async throws {
     (status, _, _) = try await post(port, "/mcp", session: id, token: token, body: initialize, origin: "http://evil.example")
     check(status == 403, "foreign Origin: 403", "\(status)")
     (status, _, _) = try await post(port, "/mcp", session: shellSession.id.uuidString, token: HookServer.remoteToken(for: shellSession.id.uuidString), body: initialize)
-    check(status == 401, "a session that isn't a live cloud agent is refused: 401", "\(status)")
+    check(status == 401, "a session that isn't a live cloud maker is refused: 401", "\(status)")
     check(EventLog.lines.contains { $0.contains("401") }, "refusals are logged")
 
     // 2. initialize.
@@ -90,13 +90,13 @@ func runChecks(scratch: String) async throws {
     let result = object(data)["result"] as? [String: Any] ?? [:]
     check(result["protocolVersion"] as? String == "2025-06-18", "initialize echoes the protocol version")
     let instructions = result["instructions"] as? String ?? ""
-    check(instructions.contains("@api") && !instructions.contains("heavy --"), "instructions name the session, no ht heavy", instructions)
+    check(instructions.contains("@api") && !instructions.contains("heavy --"), "instructions name the session, no trout heavy", instructions)
 
     // 3. tools/list: the shared table, and the same bytes the stdio `ht mcp` lists.
     (_, data, _) = try await post(port, "/mcp", session: id, token: token, body: rpc(2, "tools/list"))
     let tools = (object(data)["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
     func boxes(_ list: [[String: Any]]) -> [[String: Any]] { list.filter { BridgeScope.tools.contains($0["name"] as? String ?? "") } }
-    check(tools.count == BridgeScope.tools.count && canonical(tools) == canonical(boxes(mcpToolList(isSumi: false))), "tools/list is the shared table, cut to a box's tools")
+    check(tools.count == BridgeScope.tools.count && canonical(tools) == canonical(boxes(mcpToolList(isNaib: false))), "tools/list is the shared table, cut to a box's tools")
     let stdio = (try? String(contentsOfFile: scratch + "/ht.out", encoding: .utf8))?.split(separator: "\n")
         .map { object(Data($0.utf8)) }.first { ($0["id"] as? Int) == 2 }
     let stdioTools = (stdio?["result"] as? [String: Any])?["tools"] as? [[String: Any]]
@@ -114,11 +114,11 @@ func runChecks(scratch: String) async throws {
     (_, data, _) = try await post(port, "/mcp", session: id, token: token, body: rpc(4, "tools/call", ["name": "list_terminals"]))
     let listed = (((object(data)["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
     check(listed.contains("@api [claude] idle") && listed.contains("← you"), "list_terminals marks the caller", listed)
-    check(!listed.contains("@sh"), "and shows nothing that isn't a cloud agent of its project", listed)
+    check(!listed.contains("@sh"), "and shows nothing that isn't a cloud maker of its project", listed)
     (_, data, _) = try await post(port, "/mcp", session: id, token: token,
                                   body: rpc(5, "tools/call", ["name": "start_server", "arguments": ["label": "x", "command": "rm -rf ~"]]))
     let refused = object(data)["result"] as? [String: Any] ?? [:]
-    check(refused["isError"] as? Bool == true && !store.received.contains { $0.0.cmd == .new }, "start_server refused for remote agents")
+    check(refused["isError"] as? Bool == true && !store.received.contains { $0.0.cmd == .new }, "start_server refused for remote makers")
     AgentBrowser.agentsMayUseOutsideChrome = true
     (_, data, _) = try await post(port, "/mcp", session: id, token: token, body: rpc(6, "tools/list"))
     let withChrome = (object(data)["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
@@ -195,7 +195,7 @@ func runChecks(scratch: String) async throws {
     let settingsJSON = (try? JSONSerialization.jsonObject(with: Data(config.claudeSettings().utf8))) as? [String: Any]
     let permissionHooks = ((settingsJSON?["hooks"] as? [String: Any])?["PermissionRequest"] as? [[String: Any]])?.first?["hooks"] as? [[String: Any]]
     check(!config.claudeSettings().contains("'/"), "raw settings text escapes slashes (why the old assertion failed)")
-    check(permissionHooks?.first?["command"] as? String == "'\(home)/.tako/bin/ht' permission claude", "permission hook runs the box ht")
+    check(permissionHooks?.first?["command"] as? String == "'\(home)/.sandtrout/bin/ht' permission claude", "permission hook runs the box ht")
     // Linux has flock; this is the same lock for a Mac.
     let bin = scratch + "/box-bin", flock = bin + "/flock"
     try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
@@ -224,7 +224,7 @@ func runChecks(scratch: String) async throws {
     let codexArrived = try await arrives { hooks.all().contains { $0.0 == "codex-notify" && $0.2.contains("agent-turn-complete") } }
     check(codexArrived, "ht shim: codex notify payload as argument")
     let bad = shell(config.htPath, ["hook", "claude"], stdin: "{}", env: ["HT_SESSION_ID": id, "HT_HOOK_TOKEN": "nope", "PATH": path, "TAKO_SHM_DIR": scratch + "/box-shm-refused"])
-    check(bad.0 == 0 && bad.1.isEmpty, "ht shim never fails the agent on a refusal")
+    check(bad.0 == 0 && bad.1.isEmpty, "ht shim never fails the maker on a refusal")
     Task { @MainActor in
         while store.pendingPermission == nil { try await Task.sleep(nanoseconds: 50_000_000) }
         store.pendingPermission?(.success(text: #"{"decision":"approve"}"#))
@@ -236,13 +236,13 @@ func runChecks(scratch: String) async throws {
     (status, _, _) = try await post(port, "/browser", session: id, token: "forged", body: initialize)
     check(status == 401, "browser: forged token: 401", "\(status)")
     (status, _, _) = try await post(port, "/browser", session: shellSession.id.uuidString, token: HookServer.remoteToken(for: shellSession.id.uuidString), body: initialize)
-    check(status == 401, "browser: a session that isn't a live cloud agent: 401", "\(status)")
+    check(status == 401, "browser: a session that isn't a live cloud maker: 401", "\(status)")
     (_, data, _) = try await post(port, "/browser", session: id, token: token, body: rpc(2, "tools/list"))
     let browserTools = (object(data)["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
     check(canonical(browserTools) == canonical(CloudBrowserTools.list) && !browserTools.isEmpty, "browser: tools/list (\(browserTools.count) tools)")
     (_, data, _) = try await post(port, "/browser", session: id, token: token, body: rpc(3, "tools/call", ["name": "take_snapshot", "arguments": [:]]))
     let snapshot = CloudBrowserAgent.words(object(data)["result"] as? [String: Any] ?? [:])
-    check(snapshot.contains("take_snapshot for \(id)"), "browser: a call reaches the agent's own browser", String(snapshot.prefix(200)))
+    check(snapshot.contains("take_snapshot for \(id)"), "browser: a call reaches the maker's own browser", String(snapshot.prefix(200)))
     check(snapshot.utf8.count < CloudBrowserTools.maxText + 400 && snapshot.contains("[Cut here"), "browser: a long answer is cut", "\(snapshot.utf8.count)")
     (_, data, _) = try await post(port, "/browser", session: id, token: token, body: rpc(4, "tools/call", ["name": "navigate_page", "arguments": ["type": "url", "url": "file:///etc/passwd"]]))
     check((object(data)["result"] as? [String: Any])?["isError"] as? Bool == true, "browser: file:// is refused")

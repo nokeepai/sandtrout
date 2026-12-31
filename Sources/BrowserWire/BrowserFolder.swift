@@ -1,6 +1,6 @@
 import Foundation
 
-/// The folder Tako makes for each run of the cloud browsers' process, which goes with everything in it.
+/// The folder Sandtrout makes for each run of the cloud browsers' process, which goes with everything in it.
 enum BrowserFolder {
     private static let prefix = "tako-cloud-browser-"
 

@@ -1,0 +1,44 @@
+# Names that boxes, dedicated hosts, servers and saved files hold already. Code that deletes, stops or counts by them
+# must go on saying them. scripts/rebrand.py doesn't touch this file, and scripts/check-names.sh compares.
+#
+#   name  ::  file that must say it (path from before the rename)
+#   -stem  ::  both  ::  why the old and the new form both exist
+
+/dev/shm/tako-signin  ::  Sources/Tako/Model/SessionStore+CloudMove.swift
+tako-signin  ::  Sources/Tako/Cloud/BoxSignIn.swift
+tako-signin  ::  Sources/Tako/Cloud/GoldenBox.swift
+'^tako-'  ::  Sources/Tako/Cloud/BoxCarry.swift
+/[.]tako/bin/  ::  Sources/Tako/Cloud/HelperCLI.swift
+^tako-[a-f0-9]{8}$  ::  Sources/Tako/Cloud/BoxManager.swift
+"tako-project"  ::  Sources/Tako/Cloud/BoxManager.swift
+"tako-mac"  ::  Sources/Tako/Cloud/BoxManager.swift
+"tako": "1"  ::  Sources/Tako/Cloud/BoxManager.swift
+/dev/shm/tako-hooks/  ::  Sources/Tako/Cloud/BoxManager.swift
+/dev/shm/tako-carry/  ::  Sources/Tako/Cloud/BoxManager.swift
+$HOME/.tako/sessions/  ::  Sources/Tako/Cloud/BoxManager.swift
+"tako-" + id  ::  Sources/Tako/Cloud/CloudTransport.swift
+TAKO_BOX=  ::  Sources/Tako/Cloud/CloudTransport.swift
+TAKO_MOSH=  ::  Sources/Tako/Cloud/CloudTransport.swift
+TAKO_SSH=  ::  Sources/Tako/Cloud/CloudTransport.swift
+hasPrefix("tako-")  ::  Sources/Tako/Cloud/ServerStats.swift
+/etc/ssh/sshd_config.d/tako.conf  ::  Sources/Tako/Cloud/BoxBootstrap.swift
+$HOME/.tako/sessions  ::  Sources/Tako/Cloud/BoxBootstrap.swift
+tako-clone  ::  Sources/Tako/Cloud/BoxSnapshot.swift
+.local/bin/tako-brain  ::  Sources/Tako/Cloud/Brain/BrainLink.swift
+/usr/local/bin/tako-schedule  ::  Sources/Tako/Cloud/ScheduleClient.swift
+"about:blank#tako-  ::  Sources/Tako/Cloud/Browser/CloudPageGuard.swift
+about:blank%23tako-  ::  Sources/Tako/Cloud/Browser/CloudPageGuard.swift
+'__tako'  ::  Sources/Tako/Cloud/Browser/CloudPageGuard.swift
+window.__tako  ::  Sources/Tako/Browser/BrowserJanitor.swift
+window.__tako  ::  Sources/ht/BrowserMCP.swift
+"Tako-Skipped: "  ::  Sources/Tako/Status/CheckpointSkips.swift
+.tako/sessions  ::  scripts/dedicated/tools/worktrees.py
+tako-  ::  scripts/dedicated/tools/worktrees.py
+.tako/worktrees  ::  scripts/dedicated/tools/worktrees.py
+
+-dev  ::  both  ::  a label on a host; the development build's own folder on the Mac
+-link  ::  both  ::  the handshake between two Macs; what groups notifications on this one
+/bin  ::  both  ::  the folder on a box; the one on the Mac
+_BRAIN_AGENT  ::  both  ::  given under both names; our code reads the old one
+_BRAIN_HOME  ::  both  ::  as above
+_BRAIN_LABEL  ::  both  ::  as above

@@ -1,5 +1,5 @@
 // Prints when (seconds since 1970) a process first has a real window on screen, asking the window
-// server every 5 ms. measure.py uses it to check Tako's own launch timing.
+// server every 5 ms. measure.py uses it to check Sandtrout's own launch timing.
 //   window-watch <pid> <timeout seconds>
 // Without arguments, names the display and the GPU.
 import CoreGraphics

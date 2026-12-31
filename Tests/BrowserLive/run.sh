@@ -2,8 +2,8 @@
 # The cloud browsers' own process with real Chromium, on a throwaway Mac: CI only
 # (.github/workflows/browser-live.yml). It opens windows, changes the keyboard layout and writes the
 # clipboard. The pages are this folder's, served on this machine; nothing else is opened.
-#   Tests/BrowserLive/run.sh build                  the driver: Tako's sources with checks for a main
-#   Tests/BrowserLive/run.sh check <Tako.app> <out>  runs them from inside a copy of the app
+#   Tests/BrowserLive/run.sh build                  the driver: Sandtrout's sources with checks for a main
+#   Tests/BrowserLive/run.sh check <Sandtrout.app> <out>  runs them from inside a copy of the app
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 H="$ROOT/Tests/BrowserLive"
@@ -12,8 +12,8 @@ W="${LIVE_DIR:-${RUNNER_TEMP:-/tmp}/browser-live}"
 
 if [ "${1:-}" = build ]; then
   set -e
-  mkdir -p "$W/Sources/Tako" "$W/Sources/GhosttyKit"
-  for part in Tako Shared BrowserWire; do ln -sfn "$ROOT/Sources/$part" "$W/Sources/Tako/$part"; done
+  mkdir -p "$W/Sources/Sandtrout" "$W/Sources/GhosttyKit"
+  for part in Sandtrout Shared BrowserWire; do ln -sfn "$ROOT/Sources/$part" "$W/Sources/Sandtrout/$part"; done
   ln -sfn "$H" "$W/Sources/BrowserLive"
   # Never called: the driver has no terminals.
   curl -sSf -o "$W/Sources/GhosttyKit/ghostty.h" https://raw.githubusercontent.com/ghostty-org/ghostty/v1.3.1/include/ghostty.h
@@ -27,10 +27,10 @@ let package = Package(
   dependencies: [.package(path: "$ROOT/Packages/CefSwift")],
   targets: [
     .systemLibrary(name: "GhosttyKit", path: "Sources/GhosttyKit"),
-    .target(name: "Tako", dependencies: ["GhosttyKit", .product(name: "CefSwiftUI", package: "CefSwift"), .product(name: "CefKit", package: "CefSwift")],
-      exclude: ["Tako/App/Info.plist", "Tako/App/main.swift"],
+    .target(name: "Sandtrout", dependencies: ["GhosttyKit", .product(name: "CefSwiftUI", package: "CefSwift"), .product(name: "CefKit", package: "CefSwift")],
+      exclude: ["Sandtrout/App/Info.plist", "Sandtrout/App/main.swift"],
       swiftSettings: [.unsafeFlags(["-swift-version", "5", "-enable-testing", "-D", "DEBUG"])]),
-    .executableTarget(name: "BrowserLive", dependencies: ["Tako"], exclude: ["pages", "run.sh", "serve.py"],
+    .executableTarget(name: "BrowserLive", dependencies: ["Sandtrout"], exclude: ["pages", "run.sh", "serve.py"],
       swiftSettings: [.unsafeFlags(["-swift-version", "5"])],
       linkerSettings: [.unsafeFlags(["-Xlinker", "-undefined", "-Xlinker", "dynamic_lookup"])]),
   ])
@@ -41,19 +41,19 @@ PKG
 fi
 
 [ "${1:-}" = check ] && [ -d "${2:-}" ] && [ -n "${3:-}" ] || { sed -n 2,8p "$0" >&2; exit 2; }
-APP="$W/app/Tako.app" OUT="$3"
+APP="$W/app/Sandtrout.app" OUT="$3"
 mkdir -p "$W/app" "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 rm -rf "$APP"
 ditto "$2" "$APP"
-# In the app's own folder, so that it finds the framework, the helpers and Tako Browser.app as Tako does.
-# In Tako's place, as Chromium finds its helpers by the program's name.
-cp "$W/.build/release/BrowserLive" "$APP/Contents/MacOS/Tako"
+# In the app's own folder, so that it finds the framework, the helpers and Sandtrout Browser.app as Sandtrout does.
+# In Sandtrout's place, as Chromium finds its helpers by the program's name.
+cp "$W/.build/release/BrowserLive" "$APP/Contents/MacOS/Sandtrout"
 codesign --force --sign - "$APP" || { echo "FAIL the app with the driver in it can't be signed"; exit 1; }
 
-# Its own data, never ~/.tako; short, as sockets are in it.
+# Its own data, never ~/.sandtrout; short, as sockets are in it.
 export HT_HOME="$(mktemp -d /tmp/live.XXXXXX)"
-HAD_TAKO=0; [ -e "$HOME/.tako" ] && HAD_TAKO=1
+HAD_SANDTROUT=0; [ -e "$HOME/.sandtrout" ] && HAD_SANDTROUT=1
 SERVED="$(mktemp -d "$W/served.XXXXXX")"
 : > "$SERVED/hits"
 /usr/bin/python3 "$H/serve.py" "$H/pages" "$SERVED" &
@@ -70,7 +70,7 @@ say() { sed -e "s#$HOME#~#g" -e "s#$W#<work>#g" | tee -a "$RESULTS"; }
 go() { # seconds arguments...
   local limit=$1; shift
   echo "== $*" | say
-  "$APP/Contents/MacOS/Tako" "$@" -browserPort 9447 > "$W/log" 2> "$W/errors" &
+  "$APP/Contents/MacOS/Sandtrout" "$@" -browserPort 9447 > "$W/log" 2> "$W/errors" &
   local pid=$! waited=0
   while kill -0 $pid 2>/dev/null; do
     sleep 0.5; waited=$((waited + 1))
@@ -98,7 +98,7 @@ gone() {
   # What was to remove them, if it is still there, and what it said.
   ps -axo pid,ppid,stat,etime,command | grep 'tako-cloud-browser-' | grep -v grep | cut -c1-200 | sed 's/^/NOTE still there: /' | say
   if [ $LEFT -le 3 ]; then
-    log show --last 1m --style compact --predicate 'subsystem == "dev.tako.browser" OR eventMessage CONTAINS "Not removed" OR eventMessage CONTAINS "tako-cloud-browser-" OR (eventMessage CONTAINS "Tako Browser" AND process IN {"kernel", "launchd"})' 2>&1 | tail -25 | cut -c1-300 | sed 's/^/NOTE log: /' | say
+    log show --last 1m --style compact --predicate 'subsystem == "dev.sandtrout.browser" OR eventMessage CONTAINS "Not removed" OR eventMessage CONTAINS "tako-cloud-browser-" OR (eventMessage CONTAINS "Sandtrout Browser" AND process IN {"kernel", "launchd"})' 2>&1 | tail -25 | cut -c1-300 | sed 's/^/NOTE log: /' | say
   fi
   # Counted, and out of the way of the next one.
   [ -n "$folders" ] && echo "$folders" | tr '\n' '\0' | xargs -0 rm -rf
@@ -109,7 +109,7 @@ go 90 page
 go 240 keep
 go 320 death
 
-echo "== cost (12 seconds each; app is Tako, own is the user's browsers' way today)" | say
+echo "== cost (12 seconds each; app is Sandtrout, own is the user's browsers' way today)" | say
 go 40 cost none
 for round in 1 2; do
   for page in still anim canvas video; do
@@ -124,10 +124,10 @@ go 150 input
 go 150 fence
 go 600 ways
 
-# Ended without a chance to clear up, and as Tako ends: nothing of it may be left.
+# Ended without a chance to clear up, and as Sandtrout ends: nothing of it may be left.
 for how in killed quit; do
   echo "== $how" | say
-  "$APP/Contents/MacOS/Tako" stay $([ $how = quit ] && echo quit) -browserPort 9447 > "$W/log" 2>/dev/null &
+  "$APP/Contents/MacOS/Sandtrout" stay $([ $how = quit ] && echo quit) -browserPort 9447 > "$W/log" 2>/dev/null &
   pid=$!
   for _ in $(seq 120); do grep -qE "^(STAY|FAIL)" "$W/log" && break; sleep 0.5; done
   pids=$(sed -n 's/^STAY //p' "$W/log")
@@ -147,7 +147,7 @@ for how in killed quit; do
   gone $how
 done
 [ $LEFT = 0 ] && echo "PASS no process and no folder of its was left after any of them" | say || echo "FAIL something was left after $LEFT of them" | say
-if [ $HAD_TAKO = 0 ]; then [ ! -e "$HOME/.tako" ] && echo "PASS nothing made a .tako folder at home" | say || echo "FAIL something made a .tako folder at home" | say; fi
+if [ $HAD_SANDTROUT = 0 ]; then [ ! -e "$HOME/.sandtrout" ] && echo "PASS nothing made a .sandtrout folder at home" | say || echo "FAIL something made a .sandtrout folder at home" | say; fi
 
 cat <<'LIST' | say
 == not checked here
@@ -157,7 +157,7 @@ UNCHECKED two screens, and a tile moved between them
 UNCHECKED VoiceOver, drag and drop and a DevTools window: not there yet
 LIST
 # Crashes, without anybody's folders.
-for report in "$HOME"/Library/Logs/DiagnosticReports/*Tako*.ips; do
+for report in "$HOME"/Library/Logs/DiagnosticReports/*Sandtrout*.ips; do
   [ -f "$report" ] && sed "s#$HOME#~#g" "$report" | head -c 60000 > "$OUT/crash-$(basename "$report")"
 done
 find "$OUT" -name 'errors-*' -empty -delete

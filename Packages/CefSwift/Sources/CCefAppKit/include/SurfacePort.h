@@ -1,4 +1,4 @@
-// Tako patch: hands pictures (IOSurfaces) from one process to another without copying them. The
+// Sandtrout patch: hands pictures (IOSurfaces) from one process to another without copying them. The
 // receiver makes a port under a name only the other process is told, and is told by the kernel which
 // process each picture came from.
 

@@ -1,0 +1,112 @@
+# Old names that stay after Tako becomes Sandtrout. scripts/rebrand.py never touches a match, and
+# scripts/check-names.sh accepts one. Everything here is saved on a disk, sent to another program or
+# version, or held by something that is running; nobody sees it. Anything else with an old name either
+# gets renamed or stops the check.
+#
+# One rule a line:   regular expression  ::  files (git globs, space between)  ::  why
+# A rule that matches nothing is an error, so the list can't rot.
+# A single line of code that must keep an old name says `rebrand:keep` and why; a block sits between
+# `rebrand:keep-start` and `rebrand:keep-end`.
+
+# --- Whole files: the old names that the moves look for ---
+.*  ::  ?Sources/Shared/LegacyNames.swift ?Sources/Tako/App/LegacyNames.swift ?Sources/Shared/OutsideNames.swift ?server/tako_brain/legacy_names.py ?server/legacy-names.sh  ::  the one place for old names
+
+# --- Settings on the Mac (UserDefaults, AppStorage, window frames). Renamed, a setting is lost ---
+"sumiChatIsOn"  ::  Sources  ::  sidebar shows the chat
+"sumiPlace"  ::  Sources  ::  where the leader runs
+"sumi(EndIsOwed|PlanRests|RanHere|Folders)"  ::  Sources  ::  the leader's move to the server
+"channelsServerRenamedToTako"  ::  Sources  ::  that migration ran
+\b(Tako|Hyperterm)Main\b  ::  Sources Tests  ::  frame of the main window
+"Tako(Preview|ServerFile)"  ::  Sources  ::  frames of two other windows
+"sumi\.(chat|cli|model|phone|server)"  ::  Sources Tests server  ::  setting names agents ask for by name; the server reports them
+dev\.hyperterm\.app(\.dev)?  ::  *  ::  bundle identifier: macOS ties settings, web logins and permissions to it
+bundleIdPrefix: dev\.hyperterm  ::  project.yml  ::  as above
+
+# --- Saved files and enum values ---
+"Tako-Skipped: |Tako-Skipped  ::  Sources Tests  ::  in the message of every saved checkpoint: files it left out, which a restore must not delete
+.*  ::  Tests/Fixtures  ::  files as Tako wrote them, which must still open after the rename
+"tako\.organizer"  ::  *  ::  format name in the leader's exports, read by both sides
+\btako-board\.json\b  ::  *  ::  the team board in each repository's .git
+\bcase takoMemory\b|\.takoMemory\b  ::  Sources Tests  ::  saved raw value of Escalation.Kind
+\btakoBytes\b  ::  Sources Tests  ::  Codable key of MachineStatus, read by an older command
+= "sumi" //|case "naib", "sumi":  ::  ?Sources  ::  raw value of ControlCommand, which a running agent's old ht sends; the command's old word
+(?<=Event\()label: "tako"  ::  Sources  ::  saved in the leader's digest
+static let sessionID = "tako"  ::  Sources/Tako/Steward/TakoFootprint.swift  ::  sessionID in saved escalations
+"tako_test_summary"  ::  Sources Tests  ::  field the test hook writes
+\.git/tako-(session-env|complete|pending-|fetched)|refs/tako/(move|need|carry)  ::  *  ::  marks in repositories, also on boxes
+"tako-index"  ::  Sources  ::  file in a repository's .git
+
+# --- Keychain and identity. The new name may be written, but the old one must be found ---
+"Tako hook secret"  ::  Sources  ::  label of that Keychain item
+tako_vm_ed25519|\.ssh/tako-vm\b|\btako-relay\b|"tako-workspace\.invalid"  ::  *  ::  the ssh key, folder and host names of a paired server
+
+# --- Tako Link: a friend's older Tako must find us and shake hands ---
+_tako\._tcp  ::  *  ::  Bonjour service
+tako-link  ::  Sources/Tako/Link Tests/TakoTests docs scripts/link-smoke.sh  ::  goes into the handshake and the pairing code
+
+# --- Between the app, the service on the server and running agents, of any version ---
+"kind": ?"tako"  ::  server Tests  ::  kind of the service's own messages, saved and sent
+\bTAKO: Record\b|\bmessages\.TAKO\b|\bTAKO(?=\)|,|\])  ::  server/tako_brain server/tests  ::  the constant for it
+"tako-brain: the service isn't running  ::  *  ::  an older app recognises this text
+\btako-brain_tako-brain\b  ::  *  ::  what agy's screen shows for agents that run now
+(?<![A-Z_])TAKO_[A-Z0-9_]+  ::  *  ::  variables: running agents and the users' scripts hold them; SANDTROUT_* are given beside them
+\bTEST_RUNNER_TAKO_[A-Z0-9_]+  ::  .github Tests  ::  xcodebuild hands these to the tests, which read them as TAKO_*
+\bHT_[A-Z0-9_]+\b  ::  *  ::  as above; our own code goes on reading these
+\bbin/ht\b|\bhtPath\b  ::  *  ::  hooks, wrappers and configs call it; `ht` is a link to `trout`. Target and product stay `ht` too
+socket = "tako-brain"|tmux_socket: str = "tako-brain"|tmux -L tako-brain  ::  *  ::  tmux socket of running agents
+--only-in-tako  ::  *  ::  argument in configs agents already have
+\b__tako\b  ::  Sources Tests  ::  how a page is told to be ours; a browser tool that runs now asks for it, and cleaning up goes by it
+\btako_\*\.py  ::  ?server/install.sh  ::  the scheduler's modules, which keep their names
+"X-Tako-Gate"  ::  *  ::  header between the app and its running browser helper
+"dev\.tako\.agy\.signInChanged"  ::  Sources  ::  notification between app versions
+
+# --- On the server: the data folders keep their names for good ---
+\.local/state/tako-brain  ::  *  ::  data folder
+"state/tako-brain"|Path\(state\) / "tako-brain"  ::  server  ::  the same, put together
+\.tako-schedule\b  ::  *  ::  the scheduler's data folder
+(?<![\w-])\.tako(?=[/"'\s`)]|$)  ::  server scripts/dedicated  ::  ~/.tako on the server
+"tako/\{name\}"|f"tako/  ::  server  ::  branches of agents' worktrees
+
+\btako-schedule\b  ::  *  ::  the scheduler's file and unit, also on hosts we don't touch and in saved units; `trout-schedule` is a link to it
+\btako[-_](?!brain)[a-z][\w-]*  ::  scripts/dedicated server Tests/CloudHarness Tests/TakoTests/DedicatedHostTests.swift  ::  files, units and modules of that kit
+\.local/bin/tako-brain|\.local/share/tako-brain  ::  *  ::  the command stays as a link and the program folder where it is: hooks, saved tasks and an older server need both
+"agy/\.agents/plugins/tako-brain"|"name": "tako-brain"|\{"tako-brain": (hooks|server)|mcp\(tako-brain_browser/  ::  server  ::  agy's plugin: its screen shows the name and screen.py waits for it
+mcp_servers\.tako\b|mcp__tako__|"mcpServers": \{"tako"|"serverInfo": \{"name": "tako"  ::  ?server  ::  the MCP server's name on a server, where running agents hold it
+
+# --- On cloud boxes and dedicated hosts nothing changes in this release: names in shell that runs THERE ---
+# Every small tako in the code for boxes and servers: files, folders, tmux sessions, patterns, labels, with whatever stands
+# around them. Not `[tako]`, which people read in the terminal, nor names of ours in Swift like takoNotePrefix, nor tako-brain.
+(?<![\[A-Za-z0-9])tako(?![\]A-Za-z0-9]|-brain)|%23tako-  ::  Sources/Tako/Cloud Sources/Tako/IPC/RemoteAgentConfig.swift Sources/Tako/ServerFiles Sources/Tako/Model/SessionStore+CloudMove.swift Sources/BrowserWire  ::  held by boxes and servers; code there deletes, stops and counts by these names
+(?<!-)\btako-(?!brain|link|agy-advice|codex\.|cookies|defaults|style|scrollback|small|template|icon|hook-secret|claude-oauth|confirmation|server\b)  ::  Tests  ::  the tests of those scripts, against the names boxes really have
+(?<![\[A-Za-z0-9])tako(?![\]A-Za-z0-9]|-brain)|%23tako-  ::  Tests/TakoTests/Box*.swift Tests/TakoTests/Cloud*.swift Tests/TakoTests/Carry*.swift Tests/TakoTests/MoveBoxesTests.swift Tests/TakoTests/MoveHomeTests.swift Tests/TakoTests/MoveRollbackTests.swift Tests/TakoTests/ProjectBoxesTests.swift Tests/TakoTests/ServerFilesTests.swift Tests/TakoTests/ServerLinkTests.swift Tests/TakoTests/ServerTunnelsTests.swift Tests/TakoTests/BrainFolderTests.swift Tests/TakoTests/BridgeTests.swift Tests/TakoTests/SwarmTests.swift Tests/CloudHarness  ::  as above, whole files: what they run is for boxes
+"tako-(login|page)[-"]  ::  Sources Tests  ::  a sign-in's end mark on a box; the scheme of saved pages
+"tako"|mcp__tako__|mcp_servers\.tako\b  ::  Sources/Tako/IPC/RemoteAgentConfig.swift Sources/Tako/Cloud/BoxBootstrap.swift  ::  the MCP server's name on a box
+"tako": "1"  ::  Sources/Tako/Cloud/BoxManager.swift  ::  label on boxes
+\bin_tako\b  ::  Sources Tests  ::  shell variable on a box
+
+# --- Older names of the app itself, still found by today's migrations ---
+\.hyperterm\b|mcp__hyperterm__|Hyperterm/cef|"hyperterm"  ::  *  ::  Tako's name before; moved to LegacyNames where a move needs it
+
+# --- Addresses that don't change in this release ---
+nokeepai/tako\b|nokeep\.ai/tako\b  ::  ?*  ::  the repository's and the page's addresses before, which still lead there
+
+# --- Sentences that are saved and compared, or that an older version recognises ---
+"the agent ended"  ::  server  ::  reason saved with a request
+
+# --- "agent" and "group" that mean something else ---
+"userAgent".*|user agent\b  ::  Sources/Shared/BrowserMCPTools.swift Sources/Shared/BrowserToolList.swift  ::  the browser's user agent
+"Group @a and @b|"Group by|"Group makers"  ::  Sources  ::  a verb
+the group tool lists them  ::  Sources/Sandtrout/IPC/ControlHandler.swift  ::  the tool's name
+\bis group create\b  ::  Sources/Shared/MCPSumiTools.swift  ::  how to call the tool `group`
+case (?:"[^"]*", *)*"Agent"  ::  Sources  ::  a tool of Claude Code
+"agent " \+ agent\.id  ::  Sources/Tako/UI/SwarmList.swift  ::  an id nobody sees
+skills agents commands rules|\|\| agent$|\( agent \)  ::  Sources/Tako/Cloud/BoxSignIn.swift  ::  Claude's folder of that name; a shell function
+skills, agents(,| and) commands|agents and skills|skills and agents  ::  Sources docs README.md  ::  the kinds of files in ~/.claude
+
+\btako[-_](?!brain)[a-z][\w-]*  ::  docs/hosting docs/automation-architecture.md  ::  commands to type on those hosts
+tako-brain|`tako tools`|carry `tako`  ::  docs/hosting docs/server-brain.md  ::  old files, folders and marks on a server, named so that they can be found and removed
+`tako-\*`|/dev/shm/tako-hooks|carry `tako`, Sandtrout  ::  docs/server-brain.md  ::  names of the older way that the service stays away from
+`tako/…`  ::  server/README.md  ::  prefix of the branches the service makes
+
+# --- The kit for dedicated hosts, whole: a tool there removes folders of closed agents, and looks for them by these names ---
+(?i)(?<!sources/)tako|sumi|\b(?:agents?|groups?)\b  ::  ?scripts/dedicated  ::  installed on hosts under these names; nothing changes there in this release

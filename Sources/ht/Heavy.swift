@@ -3,13 +3,13 @@ import Foundation
 
 /// How long `ht heavy` waits for a slot before running anyway. Tests shorten it.
 private let heavyMaxWaitSeconds = ProcessInfo.processInfo.environment["HT_HEAVY_WAIT"].flatMap(Int.init).map { max(1, $0) } ?? 15 * 60
-/// After that, while Tako holds jobs back for memory, how often to ask whether it still does.
+/// How often to check whether memory or disk pressure still keeps the job in line.
 private let heavyRecheckSeconds = min(60, heavyMaxWaitSeconds)
 /// How often a waiting job says where it stands.
 private let heavyNoticeSeconds = 20
 
-/// `ht heavy -- <cmd…>`: waits for one of Tako's heavy-job slots, then execs the command in
-/// place. The slot is leased to this pid, so it frees when the command exits. When Tako
+/// `ht heavy -- <cmd…>`: waits for one of Sandtrout's heavy-job slots, then execs the command in
+/// place. The slot is leased to this pid, so it frees when the command exits. When Sandtrout
 /// isn't reachable the command runs right away: the queue is a courtesy, never a gate.
 ///
 /// The wait can outlast an agent's shell, which stops a command after its own time limit. A
@@ -17,7 +17,7 @@ private let heavyNoticeSeconds = 20
 /// saying that it hasn't started, and what it is waiting for.
 func runHeavy(_ args: [String]) -> Never {
     let command = args.first == "--" ? Array(args.dropFirst()) : args
-    guard !command.isEmpty else { fail("usage: ht heavy -- <command…>") }
+    guard !command.isEmpty else { fail("usage: trout heavy -- <command…>") }
     var req = ControlRequest(cmd: .heavy)
     req.text = "acquire"
     req.pid = getpid()
@@ -25,7 +25,7 @@ func runHeavy(_ args: [String]) -> Never {
     let wait = HeavyWait()
     wait.begin()
     let response = waitForSlot(req)
-    wait.end()
+    wait.end(granted: response?.ok == true)
     if let response, !response.ok {
         FileHandle.standardError.write(Data("ht: \(response.error ?? "no slot"); running anyway\n".utf8))
     }
@@ -34,9 +34,9 @@ func runHeavy(_ args: [String]) -> Never {
     fail("ht: \(command[0]): \(String(cString: strerror(errno)))", code: 127)
 }
 
-/// Tako's answer once a slot is free, or nil when the job runs without one. Bounded: a queue that
-/// never moves (a stuck holder, a Tako that stopped answering) mustn't hold the job forever, so
-/// after the wait it runs anyway, unless Tako says memory is critically short. Then it asks again,
+/// Sandtrout's answer once a slot is free, or nil when the job runs without one. Bounded: a queue that
+/// never moves (a stuck holder, a Sandtrout that stopped answering) mustn't hold the job forever, so
+/// after the wait it runs anyway, unless Sandtrout reports scarce memory or disk. Then it asks again,
 /// which keeps its place.
 private func waitForSlot(_ request: ControlRequest) -> ControlResponse? {
     var limit = heavyMaxWaitSeconds
@@ -45,11 +45,11 @@ private func waitForSlot(_ request: ControlRequest) -> ControlResponse? {
         do {
             return try sendControlRequest(request, timeout: limit)
         } catch SocketClientError.emptyResponse where Date().timeIntervalSince(asked) < Double(limit) - 0.5 {
-            // What Tako quitting mid-wait looks like; only a full wait is a timeout.
-            FileHandle.standardError.write(Data("ht: Tako stopped answering; running anyway\n".utf8))
+            // What Sandtrout quitting mid-wait looks like; only a full wait is a timeout.
+            FileHandle.standardError.write(Data("ht: Sandtrout stopped answering; running anyway\n".utf8))
             return nil
         } catch SocketClientError.emptyResponse, SocketClientError.timedOut {
-            guard !isHeldForMemory() else { limit = heavyRecheckSeconds; continue }
+            guard !isHeldForResources() else { limit = heavyRecheckSeconds; continue }
             FileHandle.standardError.write(Data("ht: no heavy-job slot after a full wait; running anyway\n".utf8))
             return nil
         } catch {
@@ -58,8 +58,8 @@ private func waitForSlot(_ request: ControlRequest) -> ControlResponse? {
     }
 }
 
-/// No answer, or an older Tako that doesn't know the question, is a no.
-private func isHeldForMemory() -> Bool {
+/// No answer, or an older Sandtrout that doesn't know the question, is a no.
+private func isHeldForResources() -> Bool {
     var ask = ControlRequest(cmd: .heavy)
     ask.text = "overdue"
     ask.pid = getpid()
@@ -91,16 +91,17 @@ private final class HeavyWait: @unchecked Sendable {
     }
 
     /// The command keeps this process, so it gets the signals back as they were.
-    func end() {
+    func end(granted: Bool) {
         lock.lock()
         waiting = false
+        let announce = spoke && granted
         lock.unlock()
         timer.cancel()
         for entry in signals {
             entry.source.cancel()
             signal(entry.number, entry.previous)
         }
-        if spoke { say("got a slot after \(seconds) s; starting") }
+        if announce { say("got a slot after \(seconds) s. Starting now.") }
     }
 
     private var seconds: Int { Int(Date().timeIntervalSince(began)) }
@@ -114,7 +115,10 @@ private final class HeavyWait: @unchecked Sendable {
         defer { lock.unlock() }
         guard waiting else { return }
         var line = "not started yet, waiting \(seconds) s for a heavy-job slot" + (place.map { ": " + $0 } ?? "")
-        if !spoke { line += ". If your shell limits how long a command may run, stop this and run it in the background" }
+        if !spoke {
+            if !line.hasSuffix(".") { line += "." }
+            line += " Use a background job if your shell limits the wait."
+        }
         spoke = true
         say(line)
     }

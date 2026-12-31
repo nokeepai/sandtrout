@@ -72,7 +72,7 @@ public struct CefKeyEvent: Sendable, Equatable {
 }
 
 extension CefKeyEvent {
-    /// Tako patch: a key as DevTools' `Input.dispatchKeyEvent` names it.
+    /// Sandtrout patch: a key as DevTools' `Input.dispatchKeyEvent` names it.
     struct DevTools: Equatable {
         var modifiers = 0
         /// `KeyboardEvent.key`, and `KeyboardEvent.code` for the keys that are in one place on every layout.

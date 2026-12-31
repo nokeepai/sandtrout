@@ -51,7 +51,7 @@ public final class CefBrowser: Identifiable {
     /// Owned +1 reference to the underlying cef_browser_t; nil after close.
     private var raw: UnsafeMutablePointer<cef_browser_t>?
     let client: BrowserClient?
-    /// Tako patch: an offscreen browser takes nothing before this. Called once.
+    /// Sandtrout patch: an offscreen browser takes nothing before this. Called once.
     public var onCreated: (() -> Void)?
     private var lastDevToolsMessage = 0
 
@@ -295,7 +295,7 @@ extension CefBrowser {
         )
 
         let client = BrowserClient()
-        if case .fenced = options.profile?.kind { client.isFenced = true }  // Tako patch
+        if case .fenced = options.profile?.kind { client.isFenced = true }  // Sandtrout patch
         let clientPointer = client.makeClient()
 
         var windowInfo = cef_window_info_t()
@@ -325,7 +325,7 @@ extension CefBrowser {
 
         let requestContext = options.profile?.makeRequestContext()
 
-        // Tako patch: without a context CEF would take the global profile, which holds the
+        // Sandtrout patch: without a context CEF would take the global profile, which holds the
         // user's logins.
         if let profile = options.profile, profile.kind != .global, requestContext == nil {
             cefRelease(UnsafeMutableRawPointer(clientPointer))
@@ -360,7 +360,7 @@ extension CefBrowser {
     /// - Parameters:
     ///   - initialSize: Logical (DIP) size of the view.
     ///   - scale: Backing scale factor (e.g. 2.0 on retina).
-    ///   - address: Initial URL, passed on as it is written (Tako patch: upstream takes a `URL`).
+    ///   - address: Initial URL, passed on as it is written (Sandtrout patch: upstream takes a `URL`).
     ///   - options: Background color etc. (runtime style is forced to Alloy).
     ///   - host: The view that supplies geometry and receives frames.
     ///   - delegate: Navigation/state observer (typically the same model).
@@ -387,7 +387,7 @@ extension CefBrowser {
 
         let client = BrowserClient()
         client.osrHost = host
-        if case .fenced = options.profile?.kind { client.isFenced = true }  // Tako patch
+        if case .fenced = options.profile?.kind { client.isFenced = true }  // Sandtrout patch
         let clientPointer = client.makeClient()
 
         var windowInfo = cef_window_info_t()
@@ -396,7 +396,7 @@ extension CefBrowser {
         windowInfo.shared_texture_enabled = 1
         // Display-synced painting: the host drives begin-frames from a
         // CADisplayLink so scrolling/animation pace to the real refresh rate.
-        // Tako patch: unless Chromium keeps the time itself, which it does only while something changes.
+        // Sandtrout patch: unless Chromium keeps the time itself, which it does only while something changes.
         windowInfo.external_begin_frame_enabled = options.hostDrivesFrames ? 1 : 0
         windowInfo.bounds = cef_rect_t(
             x: 0, y: 0,
@@ -417,7 +417,7 @@ extension CefBrowser {
         let requestContext = options.profile?.makeRequestContext()
 
         let browser = CefBrowser(raw: nil, client: client, delegate: delegate)
-        // Tako patch: as for a windowed browser, never the global profile instead of the one asked for.
+        // Sandtrout patch: as for a windowed browser, never the global profile instead of the one asked for.
         if let profile = options.profile, profile.kind != .global, requestContext == nil {
             cefRelease(UnsafeMutableRawPointer(clientPointer))
             return browser
@@ -497,7 +497,7 @@ extension CefBrowser {
         }
     }
 
-    /// Tako patch: a key press with the editing commands macOS makes of it ("moveToLeftEndOfLine").
+    /// Sandtrout patch: a key press with the editing commands macOS makes of it ("moveToLeftEndOfLine").
     /// Blink knows none of the Mac's Command and Control ones by itself, and CEF's own call can't
     /// carry them; DevTools' can.
     public func sendKeyDown(_ event: cef_key_event_t, commands: [String]) {
@@ -573,7 +573,7 @@ extension CefBrowser {
         }
     }
 
-    /// Tako patch: CEF ignores the whole call when it gets no range, so "nothing to replace" is a
+    /// Sandtrout patch: CEF ignores the whole call when it gets no range, so "nothing to replace" is a
     /// range of its own (`CefRange::InvalidRange`).
     private static func replacing(_ range: NSRange?) -> cef_range_t {
         guard let range else { return cef_range_t(from: .max, to: .max) }

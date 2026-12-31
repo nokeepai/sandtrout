@@ -1,0 +1,33 @@
+{
+  "goal" : "open",
+  "tasks" : [
+    {
+      "announced" : true,
+      "begunAt" : "2026-12-23T04:26:40Z",
+      "brief" : "b",
+      "deps" : [
+
+      ],
+      "id" : "t1",
+      "kind" : "claude",
+      "note" : "n",
+      "owner" : "api",
+      "ownerID" : "00000000-0000-4000-8000-00000000000A",
+      "ownerWorked" : true,
+      "status" : "running",
+      "stoppedByError" : true,
+      "title" : "A"
+    },
+    {
+      "announced" : false,
+      "deps" : [
+        "t1"
+      ],
+      "folder" : "\/made\/up\/shop",
+      "id" : "t2",
+      "ownerWorked" : false,
+      "status" : "todo",
+      "title" : "B"
+    }
+  ]
+}

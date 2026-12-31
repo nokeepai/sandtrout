@@ -45,7 +45,7 @@ extension CefMetalHostView: NSMenuItemValidation, NSUserInterfaceValidations {
     ///   (Spotlight) — and any combo while no browser is focused.
     /// - Plain function keys / media keys (no Cmd) — AppKit/system own these.
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // Tako patch: with the browser in another process the app's menu comes first (Tako's own
+        // Sandtrout patch: with the browser in another process the app's menu comes first (Sandtrout's own
         // shortcuts, and Edit, which calls the actions below). What it doesn't take arrives in keyDown.
         guard let browser = localBrowser, window?.firstResponder === self else {
             return super.performKeyEquivalent(with: event)

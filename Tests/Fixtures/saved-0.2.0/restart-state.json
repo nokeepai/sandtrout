@@ -1,0 +1,19 @@
+{
+  "selected" : "00000000-0000-4000-8000-00000000000A",
+  "sessions" : {
+    "00000000-0000-4000-8000-00000000000A" : {
+      "lastViewedAt" : "2026-12-23T04:26:40Z",
+      "readyForReview" : true,
+      "reviewComments" : [
+        {
+          "code" : "c",
+          "line" : 1,
+          "path" : "a",
+          "text" : "t",
+          "turn" : 2
+        }
+      ],
+      "unread" : true
+    }
+  }
+}

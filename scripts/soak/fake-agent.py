@@ -1,15 +1,15 @@
 #!/usr/bin/python3 -I
-"""Stands in for Claude Code inside a Tako terminal, so a soak costs nothing.
+"""Stands in for Claude Code inside a Sandtrout terminal, so a soak costs nothing.
 
 Installed by scripts/soak.sh over $HT_HOME/bin/claude in a dev instance only. It reads the
-environment Tako gives an agent (HT_SESSION_ID, HT_HOOK_TOKEN) and replays what a busy agent
+environment Sandtrout gives an agent (HT_SESSION_ID, HT_HOOK_TOKEN) and replays what a busy agent
 does, in a loop: a prompt, a run of tool calls with 1-20 KB payloads (Bash output, file reads,
 edits in a git repo), terminal output, statusline reports, subagents, tasks, and a Stop with a
 long final message. SOAK_RATE scales the pace (1 = a turn every ~4 s).
 """
 import json, os, random, string, subprocess, sys, time, urllib.request, uuid
 
-home = os.environ.get("HT_HOME") or os.path.expanduser("~/.tako")
+home = os.environ.get("HT_HOME") or os.path.expanduser("~/.sandtrout")
 session = os.environ["HT_SESSION_ID"]
 token = os.environ["HT_HOOK_TOKEN"]
 ht = os.path.join(home, "bin", "ht")

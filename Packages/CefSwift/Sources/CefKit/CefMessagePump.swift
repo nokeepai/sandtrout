@@ -10,7 +10,7 @@ import Foundation
 /// pump does not re-request delayed work that was posted while it was already
 /// running, so a delayed task is only picked up by the next poll.
 ///
-/// Tako patch: the poll runs at ~30 Hz while browsers exist, and drops to a
+/// Sandtrout patch: the poll runs at ~30 Hz while browsers exist, and drops to a
 /// slow, coalescable tick when the runtime is idle (no browsers), so a
 /// Chromium that stays alive with no pages costs ~1 wakeup/s instead of 30.
 /// All work happens on the main thread, with a re-entrancy guard around
@@ -24,7 +24,7 @@ final class CefMessagePump {
     static let idleInterval: TimeInterval = 1.0
     /// CEF ends a slice of work after 10 ms.
     static let fullSlice: TimeInterval = 0.009
-    /// Tako patch: how many polls apart CEF's queue is probed (about 8 a second).
+    /// Sandtrout patch: how many polls apart CEF's queue is probed (about 8 a second).
     static let pollsPerProbe = 4
 
     private var fallbackTimer: Timer?
@@ -136,7 +136,7 @@ final class CefMessagePump {
         let start = ProcessInfo.processInfo.systemUptime
         cef_do_message_loop_work()
         isPerformingWork = false
-        // Tako patch: a slice that ran its full time left work behind, and CEF
+        // Sandtrout patch: a slice that ran its full time left work behind, and CEF
         // doesn't say so. Go on once the app has had its turn, not a poll later.
         guard ProcessInfo.processInfo.systemUptime - start >= Self.fullSlice, !isContinuing else { return }
         isContinuing = true

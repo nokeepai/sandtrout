@@ -2,7 +2,7 @@ import AppKit
 import Carbon
 import CefSwiftUI
 import Darwin
-@testable import Tako
+@testable import Sandtrout
 
 /// Waits until `done`, for at most so long. The seconds it took, or nil.
 @MainActor @discardableResult
@@ -15,7 +15,7 @@ func until(_ limit: Double, _ done: () -> Bool) async -> Double? {
     return Date().timeIntervalSince(start)
 }
 
-/// How long the main thread, Tako's as far as this goes, is ever held up while it runs.
+/// How long the main thread, Sandtrout's as far as this goes, is ever held up while it runs.
 @MainActor
 final class Hold {
     private(set) var longest = 0.0
@@ -55,7 +55,7 @@ final class Stage {
         window = NSWindow(contentRect: NSRect(origin: CGPoint(x: 60, y: 60), size: size), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.title = "BrowserLive"
         window.isReleasedWhenClosed = false
-        // As Tako's (MainWindowController).
+        // As Sandtrout's (MainWindowController).
         window.appearance = NSAppearance(named: .darkAqua)
         window.animationBehavior = .none
         window.acceptsMouseMovedEvents = true
@@ -63,7 +63,7 @@ final class Stage {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// Tako's, as far as editing goes (MainMenu.editMenu).
+    /// Sandtrout's, as far as editing goes (MainMenu.editMenu).
     static func editMenu() -> NSMenu {
         let main = NSMenu(), edit = NSMenu(title: "Edit"), item = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
         for (title, action, key) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
@@ -318,7 +318,7 @@ struct Load {
             guard let usage = ProcessUsage.read(pid) else { continue }
             (load.cpu[pid], load.memory[pid]) = (usage.cpuNanoseconds, usage.footprint)
             let name = ProcessUsage.path(pid).map { ($0 as NSString).lastPathComponent } ?? "?"
-            load.names[pid] = pid == getpid() ? "app" : name.replacingOccurrences(of: "Tako Helper", with: "helper").replacingOccurrences(of: "Tako Browser", with: "browser process")
+            load.names[pid] = pid == getpid() ? "app" : name.replacingOccurrences(of: "Sandtrout Helper", with: "helper").replacingOccurrences(of: "Sandtrout Browser", with: "browser process")
         }
         return load
     }

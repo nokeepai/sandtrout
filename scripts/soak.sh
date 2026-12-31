@@ -1,14 +1,14 @@
 #!/bin/zsh
-# Memory soak: runs a separate Tako instance under simulated agent load and records its
+# Memory soak: runs a separate Sandtrout instance under simulated agent load and records its
 # footprint and heap class counts over time, so growth can be seen and diffed.
 #
 #   scripts/soak.sh [-a app] [-m minutes] [-n agents] [-r rate] [-o outdir] [-s]
 #
-#   -a  Tako.app to run (default: this worktree's Release build)
+#   -a  Sandtrout.app to run (default: this worktree's Release build)
 #   -m  minutes to run (default 30); -n steady agents (default 8); -r pace multiplier (default 3)
-#   -o  output folder (default /tmp/tako-soak-<time>); -s  MallocStackLogging (for `leaks`)
+#   -o  output folder (default /tmp/sandtrout-soak-<time>); -s  MallocStackLogging (for `leaks`)
 #
-# Nothing here touches the installed app or its data: the instance runs with HT_HOME=~/.tako-mem
+# Nothing here touches the installed app or its data: the instance runs with HT_HOME=~/.sandtrout-mem
 # (override with SOAK_HOME), and the fake `claude` (scripts/soak/fake-agent.py) replaces the
 # instance's own agent wrapper, so no real agent starts and nothing is billed. Output:
 #   footprint.csv  minute, footprint MB and its largest parts, sessions
@@ -16,9 +16,9 @@
 #   heap-diff.txt  the classes that grew most between the first and last snapshot
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-APP="$ROOT/build/DerivedData/Build/Products/Release/Tako.app"
+APP="$ROOT/build/DerivedData/Build/Products/Release/Sandtrout.app"
 MINUTES=30 AGENTS=8 RATE=3 STACKS=0
-OUT="/tmp/tako-soak-$(date +%H%M%S)"
+OUT="/tmp/sandtrout-soak-$(date +%H%M%S)"
 while getopts "a:m:n:r:o:s" opt; do
   case $opt in
     a) APP=$OPTARG ;; m) MINUTES=$OPTARG ;; n) AGENTS=$OPTARG ;; r) RATE=$OPTARG ;; o) OUT=$OPTARG ;; s) STACKS=1 ;;
@@ -26,9 +26,10 @@ while getopts "a:m:n:r:o:s" opt; do
   esac
 done
 SNAPSHOT=${SOAK_SNAPSHOT:-5}
-export HT_HOME=${SOAK_HOME:-$HOME/.tako-mem}
-case "$HT_HOME" in "$HOME/.tako"|"$HOME/.hyperterm"|"$HOME/.tako/"|"$HOME/.hyperterm/") echo "refusing to soak in the live data folder"; exit 1 ;; esac
-# Run from inside a Tako terminal, these would point every `ht` at the live app.
+export HT_HOME=${SOAK_HOME:-$HOME/.sandtrout-mem}
+. "$ROOT/scripts/own-folders.sh"
+refuse_own_folder "$HT_HOME" -mem || exit 1 # its own by default, and it deletes nothing
+# Run from inside a Sandtrout terminal, these would point every `ht` at the live app.
 unset HT_SOCKET HT_SESSION_ID HT_HOOK_TOKEN HT_LABEL HT_CHANNELS
 export SOAK_RATE=$RATE
 # HT_SOCKET wins over HT_HOME in `ht`.
@@ -44,22 +45,22 @@ ENVS=(--env HT_HOME="$HT_HOME")
 [ $STACKS = 1 ] && ENVS+=(--env MallocStackLogging=1)
 open -n "${ENVS[@]}" "$APP" || exit 1
 for _ in {1..60}; do [ -S "$HT_HOME/control.sock" ] && [ -f "$HT_HOME/claude-settings.json" ] && break; sleep 0.5; done
-PID=$(pgrep -nf "$APP/Contents/MacOS/Tako")
+PID=$(pgrep -nf "$APP/Contents/MacOS/Sandtrout")
 # Every `ht` below must reach this instance: its pid owns $HT_HOME/control.sock.
 lsof -t "$HT_HOME/control.sock" 2>/dev/null | grep -qx "$PID" || { log "control.sock under $HT_HOME isn't pid $PID's"; kill $PID; exit 1; }
-[ -n "$PID" ] || { log "Tako didn't start"; exit 1; }
+[ -n "$PID" ] || { log "Sandtrout didn't start"; exit 1; }
 sleep 2
 # The instance writes its wrapper at launch; replace it with the fake agent and check it took.
 cp "$ROOT/scripts/soak/fake-agent.py" "$HT_HOME/bin/claude" && chmod +x "$HT_HOME/bin/claude"
 cmp -s "$ROOT/scripts/soak/fake-agent.py" "$HT_HOME/bin/claude" || { log "fake agent not installed"; kill $PID; exit 1; }
-log "Tako pid $PID, HT_HOME=$HT_HOME, out=$OUT, $AGENTS agents, rate $RATE, $MINUTES min"
+log "Sandtrout pid $PID, HT_HOME=$HT_HOME, out=$OUT, $AGENTS agents, rate $RATE, $MINUTES min"
 trap 'log "stopping"; kill $PID 2>/dev/null; pkill -f "$HT_HOME/bin/claude" 2>/dev/null; exit' INT TERM
 
 repo() {  # a small git repo for an agent to edit, so checkpoints and reviews have work to do
   local dir="$WORK/$1"
   [ -d "$dir/.git" ] && { print $dir; return; }
   mkdir -p "$dir/src" && (cd "$dir" && git init -q && for i in {0..6}; do head -c 20000 /dev/urandom | base64 > src/file$i.txt; done \
-    && git add -A && git -c user.email=soak@tako -c user.name=soak commit -qm init)
+    && git add -A && git -c user.email=soak@sandtrout -c user.name=soak commit -qm init)
   print $dir
 }
 # A hung app must not hang the soak: every call gets 20 s, and a stall is logged.

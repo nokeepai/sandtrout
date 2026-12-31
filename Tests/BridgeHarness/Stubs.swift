@@ -1,6 +1,6 @@
 import Foundation
 
-// Minimal stand-ins for the Tako app types Bridge.swift and RemoteAgentConfig.swift touch,
+// Minimal stand-ins for the Sandtrout app types Bridge.swift and RemoteAgentConfig.swift touch,
 // so the real HookServer, Bridge and MCP core can run outside Xcode.
 
 enum EventLog {
@@ -42,7 +42,9 @@ enum HelperPlace: String { case mac, cloud }
 
 final class TerminalSession {
     var boxPorts: [BoxPort] = []
-    let id: UUID; let label: String; let kind: SessionKind; var spec: Spec; var isSumi = false
+    let id: UUID; let label: String; let kind: SessionKind; var spec: Spec; var isNaib = false
+    /// None of the service's agents here: they have no other way in than `/browser`.
+    let isOnBrain = false
     init(id: UUID = UUID(), label: String, kind: SessionKind, cwd: String) {
         self.id = id; self.label = label; self.kind = kind; spec = Spec(workPath: cwd)
     }
@@ -86,6 +88,15 @@ final class TerminalSession {
 @MainActor struct ControlHandler {
     let store: SessionStore
     let caller: CallerIdentity
+
+    /// Mirror the agent branch of LocalHelpers for synthetic bridge sessions.
+    func mayReach(_ session: TerminalSession) -> Bool {
+        guard let parent = session.spec.delegatedBy else { return true }
+        guard case .session(let id) = caller,
+              let me = store.sessions.first(where: { $0.id.uuidString == id && $0.kind.isAgent }) else { return false }
+        return me === session || parent.session == me.id || me.spec.delegatedBy?.session == session.id
+    }
+
     func handle(_ request: ControlRequest, reply: @escaping ControlServer.Reply) {
         store.received.append((request, caller))
         switch request.cmd {

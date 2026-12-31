@@ -1,6 +1,6 @@
 """Stands in for Claude Code in the measuring instance (scripts/climb/measure.py): bills nothing.
 
-Unlike scripts/soak/fake-agent.py it starts through Tako's real `claude` wrapper, starts the MCP
+Unlike scripts/soak/fake-agent.py it starts through Sandtrout's real `claude` wrapper, starts the MCP
 servers its config names (as the CLI does), rests without using any CPU, and works only between
 SIGUSR1 and SIGUSR2, with every agent's work seeded by its label so both sides of a comparison
 are offered the same load.

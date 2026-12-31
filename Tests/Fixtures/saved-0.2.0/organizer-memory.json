@@ -1,0 +1,23 @@
+{
+  "lessons" : [
+    {
+      "at" : "2026-12-23T04:26:40Z",
+      "text" : "look first"
+    }
+  ],
+  "preferences" : [
+    {
+      "at" : "2026-12-23T04:26:40Z",
+      "text" : "short answers"
+    }
+  ],
+  "projects" : {
+    "\/made\/up\/shop" : [
+      {
+        "at" : "2026-12-23T04:26:40Z",
+        "text" : "pnpm test",
+        "topic" : "test"
+      }
+    ]
+  }
+}

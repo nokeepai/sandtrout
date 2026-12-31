@@ -19,17 +19,17 @@ scripts/lint-design.sh || [ "${ALLOW_DESIGN_DEBT:-}" = 1 ]
 LOGIC=(
   Sources/Shared/ChildProcess.swift
   Sources/Shared/GitBinary.swift
-  Sources/Tako/UI/LayoutTree.swift
-  Sources/Tako/Status/Checkpoints.swift
-  Sources/Tako/Status/CheckpointSkips.swift
-  Sources/Tako/Status/ProjectActions.swift
-  Sources/Tako/Status/AgentOptions.swift
+  Sources/Sandtrout/UI/LayoutTree.swift
+  Sources/Sandtrout/Status/Checkpoints.swift
+  Sources/Sandtrout/Status/CheckpointSkips.swift
+  Sources/Sandtrout/Status/ProjectActions.swift
+  Sources/Sandtrout/Status/AgentOptions.swift
 )
 TESTS=(
-  Tests/TakoTests/LayoutTreeTests.swift
-  Tests/TakoTests/CheckpointTests.swift
-  Tests/TakoTests/ProjectActionTests.swift
-  Tests/TakoTests/AgentOptionTests.swift
+  Tests/SandtroutTests/LayoutTreeTests.swift
+  Tests/SandtroutTests/CheckpointTests.swift
+  Tests/SandtroutTests/ProjectActionTests.swift
+  Tests/SandtroutTests/AgentOptionTests.swift
 )
 
 work="$(mktemp -d)"
@@ -38,7 +38,7 @@ mkdir -p "$work/Sources/Logic" "$work/Tests/LogicTests"
 for file in "${LOGIC[@]}"; do [ -f "$file" ] && cp "$file" "$work/Sources/Logic/"; done
 cp Tests/LinuxSupport/*.swift "$work/Sources/Logic/" 2>/dev/null || true
 for file in "${TESTS[@]}"; do
-  [ -f "$file" ] && sed 's/@testable import Tako/@testable import Logic/' "$file" > "$work/Tests/LogicTests/$(basename "$file")"
+  [ -f "$file" ] && sed 's/@testable import Sandtrout/@testable import Logic/' "$file" > "$work/Tests/LogicTests/$(basename "$file")"
 done
 cat > "$work/Package.swift" <<'EOF'
 // swift-tools-version:5.9

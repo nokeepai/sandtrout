@@ -1,0 +1,47 @@
+[
+  {
+    "id": "00000000-0000-4000-8000-0000000000A1",
+    "label": "api",
+    "labelSource": "agent",
+    "kind": "claude",
+    "cwd": "/made/up/.tako/worktrees/shop",
+    "agentSessionId": "c-1",
+    "summary": "tests pass",
+    "group": "00000000-0000-4000-8000-0000000000C1",
+    "asleep": true,
+    "fenced": false,
+    "neverStarted": false,
+    "wantsWorktree": true,
+    "pendingTask": "carry on",
+    "createdAt": "2026-12-31T09:00:00Z",
+    "memory": {
+      "task": "start 3 agents",
+      "lastActiveAt": "2026-12-31T09:00:00Z",
+      "closedAt": "2026-12-31T09:00:00Z",
+      "finalState": "Idle",
+      "events": [
+        "Message from Tako: hello"
+      ]
+    }
+  },
+  {
+    "id": "00000000-0000-4000-8000-0000000000A2",
+    "label": "sumi",
+    "kind": "claude",
+    "cwd": "/made/up/.tako/organizer",
+    "organizer": true,
+    "createdAt": "2026-12-31T09:00:00Z"
+  },
+  {
+    "id": "00000000-0000-4000-8000-0000000000A3",
+    "label": "docs",
+    "kind": "agy",
+    "cwd": "/made/up/.hyperterm/worktrees/docs",
+    "show": "subagent",
+    "delegatedBy": {
+      "session": "00000000-0000-4000-8000-0000000000A1",
+      "label": "api"
+    },
+    "createdAt": "2026-12-31T09:00:00Z"
+  }
+]

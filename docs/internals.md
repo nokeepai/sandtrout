@@ -1,141 +1,197 @@
-# Security, the ht command, keyboard and internals
+# Security, shell and internals
 
-[README](../README.md) · [Everything it does](features.md)
+[README](../README.md) · [Everything it does](features.md) · [Where agents run](hosting/README.md)
+
+- [Security model](#security-model)
+- [What Sandtrout changes outside its own folder](#what-sandtrout-changes-outside-its-own-folder)
+- [What goes over the network](#what-goes-over-the-network)
+- [The `trout` command](#the-trout-command)
+- [Keyboard](#keyboard)
+- [How the state is found](#how-the-state-is-found)
+- [Build](#build)
+- [Project layout](#project-layout)
+
+The app says *maker* for a coding agent, *ring* for a group and *Naib* for the maker that leads.
 
 ## Security model
 
-Tako types into terminals on your behalf, so who may ask for what matters. The control socket (`~/.tako/control.sock`, user-only) identifies every caller from **kernel facts** (peer PID, process ancestry, and macOS's *responsible process*), never from anything the caller claims:
+Sandtrout types into terminals and answers requests for you, so it matters who may ask for what. Every command comes through one socket, `~/.sandtrout/control.sock`, which only your macOS user can open. Sandtrout looks up the process at the other end and its parents, and doesn't trust what the caller says about itself. The terminal it runs in decides which session it is. A process from inside Sandtrout whose terminal can't be told never counts as you.
 
-- **You:** processes outside Tako, or inside your own shell/server terminals.
-- **Agents:** anything traced to an agent terminal. Agents can message other agents, read agents and servers (not shell scrollback), restart servers, start servers with your OK, set their own status, and rename only themselves (never over a name you chose).
-- **Untrusted:** anything that came from inside Tako but escaped its session (backgrounded, double-forked, reparented to launchd). Read-only.
+| Who | What it is | What it may do |
+|---|---|---|
+| **You** | A process outside Sandtrout, or in a shell you opened yourself | Everything |
+| **A maker** | Anything that comes from a maker's terminal | Read makers and servers, message makers, set its own status and name, restart servers, use its browser. Start a helper or a server **with your OK**. Close helpers and stop servers that it started |
+| **Naib** | The one maker that leads | The above. Also answer requests, press keys, type and close makers, but only for makers you handed to it, in Phone Mode, or in a turn you started. Risky requests need your yes |
+| **Unknown** | Servers, browsers, a project's own commands, and processes that left their terminal | Only read |
 
-Only you can press keys, answer prompts, type raw text, open shells, or close terminals. That stops one agent from approving another's permission prompt or running commands outside its own checks. Session IDs and tasks typed into shells are validated and shell-quoted, peer messages are stripped of control and escape sequences, and git runs with repo hooks and fsmonitor disabled.
+So an ordinary maker can't answer its own or another maker's request through Sandtrout, press keys in another terminal or open a shell. Messages between makers are stripped of control characters. Sandtrout's own Git calls run with the repository's hooks and fsmonitor switched off.
 
-**Browsers.** Agents drive Chromium over its DevTools protocol on `127.0.0.1` only. Scoping each agent to its own browser is a default and a guardrail, not isolation: `chrome-devtools-mcp` sees every Tako browser, and while Chromium runs, any process on your Mac can connect to that port. Every Tako browser shares one profile (`~/.tako/browser`), so a login in one is a login in all, including logins imported from Chrome. Only sign in where you're happy for your agents to act. Agents on cloud boxes are the exception: their browsers share none of your logins and can't open your Mac or its network.
+### Where it doesn't protect you
 
-**Limit:** this is a boundary between agents and Tako, not an OS sandbox. An agent you allow to drive other apps (for example via `osascript`) could act outside it. Claude's sandbox mode closes that gap.
+- **It is not a sandbox.** Sandtrout controls who may ask *Sandtrout*. A maker can still do whatever its own CLI allows, and one that may control other apps, for example with `osascript`, can act outside Sandtrout. Use the CLI's own sandbox for that.
+- **Other programs of your macOS user.** Sandtrout doesn't protect against them. They can read what your makers can read, and could pass for one of them.
+- **Your own shells count as you.** Code you run there has your rights in Sandtrout, also when a maker wrote it. Servers and project actions can only read.
+- **Naib passes on your yes.** When you allow something risky by telling Naib, Sandtrout relies on Naib to report your answer truthfully. Naib also runs with full access.
+- **The list of risky requests is a list of patterns.** Phone Mode and Naib use it to decide what needs you. It errs on the side of asking, but it can't know every harmful command.
+- **A repository can bring commands.** Sandtrout shows you `setup` and `dev` from a project's `.sandtrout.json` before they first run, and again when they change. It doesn't check the scripts they call.
+- **Browsers on your Mac share one profile** (`~/.sandtrout/browser`). A login in one is a login in all, imported Chrome logins included. While Chromium runs, any process on your Mac can connect to its DevTools port on `127.0.0.1`. Giving each maker its own browser keeps them out of each other's way. It is not isolation.
+- **Your own Chrome.** If you let a maker on a server use your Chrome, it can ask for anything on the sites you are signed in to, as you. It isn't limited to certain sites. It is off for every maker until you allow it, and only you can answer the requests of the helper that does it.
 
-## Nothing global is modified
+### Makers on a server
 
-Hooks, the statusLine, the MCP server and permissions are attached **per launch** through wrappers in `~/.tako/bin` (`claude --settings … --mcp-config …`, `codex -c …`). They merge with your settings; your existing hooks keep running. `~/.claude/settings.json` and `~/.codex/config.toml` are never written. Antigravity is the exception: `agy` takes tools only from its own `~/.gemini/config/mcp_config.json`, so Tako adds its `tako` and `browser` servers there. They offer no tools outside Tako, and a server of yours with either name is left alone. Claude agents also get `--no-chrome` per launch, so they use Tako's browsers rather than your Chrome (App menu → *Let Agents Use My Chrome* drops it). Your Chrome profile is only read when you choose *Import Chrome Logins…*. One opt-in menu item writes config, and asks first: channels (`claude mcp add --scope user tako`). Each Codex agent gets its own private app-server, so its hooks and MCP servers stay with that agent; if that server doesn't start, Codex runs with `--no-daemon` instead.
+- **The server service opens no network port.** Your Mac reaches it over SSH, and makers there talk only to the service on the same machine. Their tools have no way to answer a request.
+- **Makers started without the service** reach your Mac through the SSH connection that Sandtrout opened. Each has its own signed token and a short list of tools: list, read and message makers of its own project, and start helpers on the server.
+- **All makers on a server run as one Linux user.** They can read each other's files and sign-ins, and a program that sets out to get around Sandtrout there can. Keep work that must stay apart on separate machines.
+- **Their browsers share none of your logins**, and can't open your Mac or your network unless you allow an address. Makers on the same server share one browser profile.
+- **Sign-ins.** Claude Code's sign-in is never copied from your Mac. For makers started without the service, Sandtrout can send Codex's sign-in and your GitHub token, each only after you say yes, and keeps them fresh after that. Any code on the server can use them.
+- **Env files** are sent only after you say yes for the project. After that, changed contents go along without asking again.
+- **Sent without a question:** your Git name and e-mail if the server has none, and your `CLAUDE.md` files and skills. When you move a project that is on your Mac, or start a maker on the server yourself with the server service off, so are unpushed commits and uncommitted changes, up to 25 MB. Files that look like secrets are left out.
 
-## `ht` CLI
+[Security on a server](hosting/security.md) has more. Found a problem? [Report it privately](../SECURITY.md).
 
-Add `export PATH="$HOME/.tako/bin:$PATH"` to `~/.zshrc` (App menu → *Use ht in Your Shell…*).
+## What Sandtrout changes outside its own folder
+
+Its own data is in `~/.sandtrout`. Hooks, the status line, tools and permissions are given to Claude Code and Codex **each time a maker starts**, through small wrappers in `~/.sandtrout/bin`. They are added to your settings, and your own hooks keep running. Sandtrout never writes to `~/.claude/settings.json` or your shell's startup files.
+
+It does write here:
+
+| File | What | When |
+|---|---|---|
+| `~/.gemini/config/mcp_config.json` | Two entries, `sandtrout` and `browser`. Antigravity reads tools only from there. They offer nothing outside Sandtrout, and a server of yours with the same name is left alone | By itself |
+| `~/.claude.json`, `~/.codex/config.toml`, Antigravity's settings | Folders you had already trusted under the app's old name stay trusted | Once, when an older install is updated |
+| `~/.claude.json` | The `sandtrout` server for Claude's channels | When you turn on *Deliver Messages via Claude Channels* |
+| `~/.ssh/config` | One `Include` line, to open server files in your editor | After you say yes |
+| `~/.ssh/tako_vm_ed25519` | A key for your server, without a passphrase | When you make one in *Settings ▸ Your server* |
+| Your repositories | Worktrees, their branches, hidden snapshot commits under `refs/kuronami/`, and a line in `.git/info/exclude` | While makers work there |
+| The Keychain | Keys for the connection to your server, and sign-ins you allow it to keep | When needed |
+
+Claude Code also starts with `--no-chrome`, so makers use Sandtrout's browsers. *Let Makers Use My Chrome* in the Sandtrout menu changes that.
+
+## What goes over the network
+
+There is no Sandtrout account, no tracking and no update check, and no server of ours. What does go out:
+
+- the agents' own traffic to their providers, as in any terminal
+- SSH to your server, if you connect one
+- `git` and `gh`, for the repositories you use
+- whatever the browsers open
+- npm, once, to fetch `chrome-devtools-mcp`, and Chromium while you build
+- Sandtrout Link on your local network, only while it is on
+
+## The `trout` command
+
+Add this line to `~/.zshrc`. *Use trout in Your Shell…* in the Sandtrout menu shows it too.
 
 ```sh
-ht ls                                           # label · kind · state · ports · summary
-ht new claude --cwd ~/Code/app --worktree --task "fix the flaky auth test"
-ht new server @web -- pnpm dev                  # also: codex, shell
-ht new browser @docs -- localhost:3000          # a browser session
-ht send @api "users.name is now display_name"   # message an agent
-ht send "#research" "compare notes"              # message everyone in a group
-ht approve @api   ·   ht always @api   ·   ht deny @api "use a migration instead"
-ht read @web -n 50                              # recent output
-ht heavy -- xcodebuild test                     # wait for a heavy-job slot, then run
-ht key @api down enter                          # press keys
-ht layout grid   ·   ht focus @ui   ·   ht restart @web   ·   ht rename @api backend   ·   ht close @scratch
-ht doctor                                       # health: hooks, messages, memory trend, crash loops, channels
-ht link status   ·   ht link pair Alex   ·   ht link approve <id>   # Tako Link from the shell
-ht sumi                                         # start Sumi, as its button does
+export PATH="$HOME/.sandtrout/bin:$PATH"
 ```
+
+```sh
+trout ls                                           # name, kind, state, ports, summary; --json for scripts
+trout new claude --cwd ~/Code/app --worktree --task "fix the flaky auth test"
+trout new codex @api --model NAME --effort high    # also: agy, shell
+trout new server @web -- pnpm dev
+trout new browser @docs -- localhost:3000
+trout send @api "users.name is now display_name"   # --no-enter only types it
+trout send "#research" "compare notes"             # everyone in a ring
+trout approve @api                                 # also: always, or deny with a reason
+trout deny @api "use a migration instead"
+trout read @web -n 50                              # recent output
+trout key @api down enter                          # press keys
+trout heavy -- xcodebuild test                     # wait for a slot, then run
+trout focus @ui
+trout layout grid                                  # focus, split or grid
+trout restart @web
+trout rename @api backend
+trout close @scratch
+trout naib                                         # start Naib
+trout doctor                                       # health checks
+trout quit                                         # refuses while a maker is busy; --now doesn't
+trout link status                                  # Sandtrout Link
+```
+
+`ht`, `sandtrout` and `tako` are the same command. <!-- rebrand:keep: they still work -->
 
 ## Keyboard
 
 | | |
 |---|---|
-| ⌘N / ⌘T / ⇧⌘C / ⇧⌘X | New terminal / shell here / Claude here / Codex here |
-| ⌘P | Go to a terminal, run an action, or `@label message` |
-| ⌘J | Jump to the agent waiting longest |
-| ⌥⌘J | Standup: every agent, needs-you first |
-| ⌃⌥ ← → ↑ ↓ | Move the selected tile to that side of the canvas |
-| ⌥⌘R / ⌥⌘I | Review changes / toggle inspector |
-| ⌃⌘O | Open or hide Sumi |
-| ⌥⌘O | Open the selected workspace in your editor |
-| ⌘⌥1 · 2 · 3, ⌘⏎ | Focus · split · grid, zoom tile |
-| ⌥⌘0 | Even out tiles |
-| ⌃⌥Space | Quick Ask from any app: type a task, Return starts an agent |
-| ⇧⌘M | Park the selected tile (again to restore) |
-| ⌘F, ⌘G | Find in terminal (scrollback included) |
-| ⇧⌘B | New browser (on the selected terminal's dev server, if it has one) |
-| ⇧⌘O | Open the selected server's port in a preview window |
-| ⌘, | Settings: general, accounts, integrations |
+| ⌃⌥Space | Quick Ask, from any app |
+| ⌘N / ⌘T | New terminal / shell here |
+| ⇧⌘C / ⇧⌘X / ⇧⌘A / ⇧⌘B | Claude Code / Codex / Antigravity / browser here |
+| ⌘P | Go to a terminal, run an action, or `@name message` |
+| ⌘J | Next maker that waits for you |
+| ⌥⌘Y / ⌥⌘N | Allow / deny the next request |
+| ⌥⌘J | Standup |
+| ⌃⌘O | Naib |
+| ⌥⌘R / ⌥⌘A / ⌥⌘I | Changes / activity / inspector |
+| ⌥⌘O / ⇧⌘O | Open in your editor / preview the server's port |
+| ⌥⌘1 / ⌥⌘2 / ⌥⌘3 | Focus / split / grid |
+| ⌘⏎ / ⌥⌘0 / ⇧⌘M | Zoom a tile / even out tiles / park a tile |
+| ⌃⌥ and an arrow | Move the tile to that side |
+| ⌘1–9, ⌘] / ⌘[ | A terminal by number, next / previous |
+| ⌘. | Stop the turn |
+| ⌘R / ⇧⌘R / ⌘W | Restart / rename / close |
+| ⌘F, ⌘G / ⇧⌘G | Find in the terminal, next / previous |
+| ⌃⌘S / ⌘, | Sidebar / settings |
 
-## How status is detected
+## How the state is found
 
-| Signal | Used for |
+| Source | Used for |
 |---|---|
-| Claude hooks: `UserPromptSubmit`, `PreToolUse`, `PostToolUse(Failure)`, `PermissionRequest`, `Notification`, `Stop`, `StopFailure`, `TaskCreated/Completed` | Turn state, the exact request being approved, activity, tests, todo progress, failure reasons |
-| Claude statusLine | Cost, context, 5-hour/weekly usage |
-| Codex hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Interrupt` | The same as Claude's: turn state, thread id, the exact request being approved, activity, tests |
-| Codex `notify` + OSC 9 | Fallback when Codex hooks are off: turn complete (summary, thread id), approval requests |
-| The first screen | Folder-trust prompts; Codex's sign-in screen ("needs you: Sign in to Codex") |
-| `~/.claude/sessions/<pid>.json` | Corrects a stale "working" after an interrupt |
-| Process tree + libproc sockets | Ports, foreground command, an agent quitting back to its shell, server crashes |
-| Browser tool calls (through `ht browser-mcp`) | Which agent is driving which browser, shown on its tile and sidebar row |
+| Claude Code's hooks | The turn, the exact request, activity, tests, todos, errors |
+| Claude Code's status line | Cost, context, usage limits |
+| Codex's app server, and its hooks | The turn, the exact request, activity, tests. Codex's `notify` is the fallback |
+| Antigravity's hooks | The turn and activity |
+| The first screen | Questions about trusting a folder or signing in |
+| The process tree | Ports, a CLI that quit, a server that crashed |
+| Git | Changed files, lines, work that isn't committed or pushed |
+| Browser tool calls | Which maker uses which browser |
 
-Hook events are stamped and ordered, so a slow hook can't roll state back. The state machine (`Sources/Tako/Status/StatusReducer.swift`) is a pure function with unit tests.
+Events carry the time they were sent, so a slow hook can't turn the state back. The state machine is a pure function: [`StatusReducer.swift`](../Sources/Sandtrout/Status/StatusReducer.swift).
 
 ## Build
 
-Requires macOS 15+, Xcode 16+, XcodeGen and Zig 0.15.2 (`brew install xcodegen zig@0.15`).
+[CONTRIBUTING.md](../CONTRIBUTING.md) has what you need, the commands and the tests. Some background:
 
-```sh
-scripts/build-ghosttykit.sh   # once: builds libghostty (Ghostty v1.3.1, ReleaseFast) → GhosttyKit.xcframework
-scripts/run.sh                # build + launch the debug app (first build downloads Chromium, ~130 MB)
-scripts/install.sh            # optimized build → /Applications/Tako.app
-xcodebuild -project Tako.xcodeproj -scheme Tako -derivedDataPath build/DerivedData test
-scripts/linux-check.sh        # anywhere with Swift + Git: parse every file, design lint, pure-logic tests
-scripts/smoke.sh              # end to end on a hidden copy with its own data: ht, every agent tool, quit leaves
-                              # nothing running, restore, log rotation, parent death, the ~/.hyperterm migration
-scripts/soak.sh -m 15         # memory soak: fake agents replay real hook traffic; footprint and heap over time
-scripts/link-smoke.sh         # Tako Link between two hidden copies: discover, pair, ask, approve, answer
-```
+- **The terminal** is libghostty, built from Ghostty v1.3.1 with a small patch (`scripts/ghostty-hidden.patch`).
+- **Chromium** comes through [CefSwift](https://github.com/Rajaniraiyn/CefSwift), kept in `Packages/CefSwift` at a fixed commit with a small patch. `scripts/embed-cef.sh` downloads Chromium once, checks it and puts it into the app.
+- **The interface** takes every size, radius and color from `Sources/Sandtrout/UI/Design.swift`. `scripts/lint-design.sh` fails on any other.
+- **`scripts/soak.sh -m 15`** watches memory while stand-in agents work. **`scripts/link-smoke.sh`** pairs two hidden copies over Sandtrout Link.
 
-Run the test copies' `ht` with `env -u HT_SOCKET -u HT_SESSION_ID -u HT_LABEL` when you're inside Tako: those variables point at the Tako you're in and win over `HT_HOME`. The scripts do this themselves.
-
-The interface is built on one design system, `Sources/Tako/UI/Design.swift`: six text styles, a 4-point spacing grid, three corner radii, sumi-ink neutrals with color from traditional pigments, reserved for meaning, and one motion curve that turns off with Reduce Motion. `scripts/lint-design.sh` fails on raw font sizes, radii or colors anywhere else.
-
-Tako was called Hyperterm until October 2026. An existing install migrates automatically on first launch: `~/.hyperterm` moves to `~/.tako` and stays behind as a symlink to it (so PATH lines, worktrees and saved paths keep working), the CEF cache moves to `~/Library/Caches/Tako`, and Claude channels are re-registered as `tako`. The bundle id (`dev.hyperterm.app`) keeps the old spelling so your preferences and permissions carry over, as do the `ht` CLI (also linked as `tako`) and the `HT_*` environment variables.
-
-Chromium comes from [CefSwift](https://github.com/Rajaniraiyn/CefSwift) (MIT), vendored at a pinned commit in `Packages/CefSwift` with a small message-pump patch. `scripts/embed-cef.sh` runs after each build: it caches the CEF distribution in `~/Library/Caches/Tako/cef` and assembles the framework, the five helper apps Chromium needs, and the app that runs cloud agents' browsers in a process of their own. Agents' browser tools need Node.js (`npx chrome-devtools-mcp`).
+<!-- rebrand:keep-start: the history of the name -->
+Sandtrout was called Tako until the end of 2026, and Hyperterm until October 2026. An existing install moves by itself on first launch: `~/.tako` (or `~/.hyperterm`) becomes `~/.sandtrout`, and the old names stay behind as links to it, so PATH lines, worktrees and saved paths keep working. The CEF cache moves to `~/Library/Caches/Sandtrout`, and Claude channels are registered again as `sandtrout`. The bundle id (`dev.hyperterm.app`) keeps the oldest spelling so your preferences and permissions carry over. The command is `trout`; `ht` and `tako` still work, and so do the `HT_*` environment variables.
+<!-- rebrand:keep-end -->
 
 ## Project layout
 
 ```
-Sources/Tako/Ghostty  libghostty bridge: runtime callbacks, action router, surface view (input/IME/mouse)
-Sources/Tako/Model    LaunchSpec, TerminalSession, SessionSurface, SessionStore (+Hooks, +Approvals, +Browser)
-Sources/Tako/Status   StatusReducer, ProcessInspector (identity, ports), Git, Review, Checkpoints, CommitWriter,
-                      AgentOptions, ProjectActions, Editors, Workspaces, notifications
-Sources/Tako/IPC      control socket server and request handler (permissions)
-Sources/Tako/Launch   agent wrappers, per-launch hooks/statusLine/MCP config
-Sources/Tako/Steward  resource sampling, background priority, launch admission, heavy-job slots, sleep, warnings
-Sources/Tako/Browser  Chromium runtime (lazy start, DevTools port), browser surface and bar, Chrome logins import
-Sources/Tako/Link     Tako Link: Bonjour discovery, pairing codes, encrypted channel, Sumi-to-Sumi messages
-Sources/Tako/UI       Design (tokens + components), LayoutTree, sidebar, sumi, tiles, inspector, switcher, sheets
-Sources/TakoHelper    Chromium helper process (renderer, GPU, utility)
-Sources/TakoBrowser   the Chromium of cloud agents' browsers, a process of its own; Sources/BrowserWire is how Tako talks to it
-Sources/ht            CLI, hook/permission/statusline entry points, stdio MCP server, browser MCP proxy
-Tests/TakoTests       state machine, layout tree, checkpoints (real Git), agent options, project actions, naming,
-                      safety, diff parsing, recap
+Sources/Sandtrout/
+  App          start, menus, build info
+  Model        terminals, the store, approvals, rings, Naib, Phone Mode, risky requests
+  Status       state machine, processes and ports, Git, checkpoints, worktrees, editors
+  IPC          the control socket, who may do what, the bridge for makers on a server
+  Launch       wrappers, and the hooks and tools each CLI gets
+  Cloud        your server: connection, setup, moving work, sign-ins, scheduled tasks
+  Browser      Chromium in the app
+  Steward      memory, background speed, sleep, heavy jobs
+  Swarm        the Naib page and its map
+  Link         Sandtrout Link
+  Actions, Pages, ServerFiles, Settings
+  Ghostty      the bridge to libghostty: drawing, keyboard, mouse
+  UI           design system, sidebar, tiles, inspector, sheets
+Sources/ht               the trout command, hook entry points, MCP servers
+Sources/Shared           code the app and the command share
+Sources/SandtroutHelper  Chromium's helper process
+Sources/SandtroutBrowser the browsers of makers on a server, in their own process
+Sources/BrowserWire      how the app talks to it
+server/                  the service on your Linux server (Python)
+scripts/dedicated/       the scheduler and server scripts
+Tests/                   unit tests, fixtures and test harnesses
 ```
 
 ## Status
 
-Tako is young and moves fast. On macOS 26 with Claude Code 2.1, it builds from source and passes its 1,241 tests (pure logic, the status state machine, the layout tree, checkpoints against real Git, Codex log parsing, accounts, process lifecycle, the Link protocol, real libghostty teardown), and `scripts/smoke.sh` passes all 54 of its end-to-end checks. These paths are verified live:
-- labels and messaging
-- hook status
-- approvals from cards, notifications and `ht` (Allow / Always / Deny with reason)
-- review and diffs
-- dispatch into worktrees
-- usage telemetry
-- channels
-- accounts (`ht new --account`)
-- the security boundary, tested against key presses, double-fork escapes, environment stripping and shell injection
+Sandtrout is young and changes fast. Claude Code has had the most use, and Codex and Antigravity less. Importing Chrome logins hasn't been checked from end to end.
 
-Browsers are verified by driving `ht browser-mcp` directly: lazy start, per-agent default page, labeled `list_pages`, cross-browser access, `new_page` opening an owned tab, and `close_page` refusing anything but tabs the agent opened. Importing Chrome logins is implemented but not yet verified end to end.
-
-Codex is integrated throughout, but its live paths have had less hands-on time than Claude's. Issues and pull requests are very welcome.
-
-Input handling in `TerminalSurfaceView.swift` and `GhosttyInput.swift` is adapted from Ghostty's macOS app (MIT).
+Keyboard and mouse handling in `TerminalSurfaceView.swift` and `GhosttyInput.swift` is adapted from Ghostty's macOS app (MIT).

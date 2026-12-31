@@ -46,10 +46,10 @@ public final class CefWebViewModel {
     /// Whether the browser is currently loading.
     public private(set) var isLoading: Bool = false
 
-    /// Tako patch: how the latest load ended, for callers that report it. Not observed, so views
+    /// Sandtrout patch: how the latest load ended, for callers that report it. Not observed, so views
     /// aren't redrawn for it.
     @ObservationIgnored public private(set) var lastLoad: CefFinishedLoad?
-    /// Tako patch: Chromium's error page is shown. Chromium tells no address for it, so ``url`` may still be
+    /// Sandtrout patch: Chromium's error page is shown. Chromium tells no address for it, so ``url`` may still be
     /// the page's before it, and loading that one, or trying the same again, is no load of what is shown.
     @ObservationIgnored public private(set) var showsError = false
     /// The load under way failed; what finishes next is only Chromium's error page for it.
@@ -67,17 +67,17 @@ public final class CefWebViewModel {
     /// The URL of the page's favicon, if one has been reported.
     public private(set) var faviconURL: URL?
 
-    /// Tako patch: why the page's renderer process went away, until the next load starts.
+    /// Sandtrout patch: why the page's renderer process went away, until the next load starts.
     public private(set) var terminated: CefTerminationReason?
 
     /// The underlying CEF browser, available once the hosting view has created it.
     public private(set) var browser: CefBrowser?
 
-    /// Tako patch: a browser in another process, which this model drives and whoever carries its news
+    /// Sandtrout patch: a browser in another process, which this model drives and whoever carries its news
     /// keeps up to date with ``mirror(_:)``. Unset when that browser is gone.
     @ObservationIgnored public weak var remote: (any CefBrowserControl)?
 
-    /// Tako patch: the browser commands go to, wherever it lives.
+    /// Sandtrout patch: the browser commands go to, wherever it lives.
     public var control: (any CefBrowserControl)? { browser ?? remote }
 
     /// Options used when the browser is created. Changes after creation have no effect.
@@ -125,15 +125,15 @@ public final class CefWebViewModel {
     /// fall through to CEF.
     public var onContextMenuCommand: ((Int, CefContextMenuParams) -> Bool)?
 
-    /// Tako patch: whether a frame may go to an address (typed, linked, scripted or redirected).
+    /// Sandtrout patch: whether a frame may go to an address (typed, linked, scripted or redirected).
     /// When `nil`, it may.
     public var onNavigationDecision: ((URL?) -> CefNavigationDecision)?
 
-    /// Tako patch: answers a page's alert, confirm or prompt instead of showing it. When `nil`,
+    /// Sandtrout patch: answers a page's alert, confirm or prompt instead of showing it. When `nil`,
     /// the system's dialog is shown.
     public var onJSDialog: ((CefJSDialog) -> (success: Bool, input: String?))?
 
-    /// Tako patch: whether file inputs open the system's file chooser.
+    /// Sandtrout patch: whether file inputs open the system's file chooser.
     public var showsFileDialogs = true
 
     /// Set while mirroring a browser-reported address change into ``url``,
@@ -336,7 +336,7 @@ extension CefWebViewModel: CefBrowserDelegate {
     }
 }
 
-// MARK: - A browser in another process (Tako patch)
+// MARK: - A browser in another process (Sandtrout patch)
 
 /// What a page shows, as told from another process.
 public struct CefPageState: Codable, Equatable, Sendable {
@@ -383,7 +383,7 @@ extension CefWebViewModel {
     }
 }
 
-/// Tako patch: one finished or failed load of the main frame.
+/// Sandtrout patch: one finished or failed load of the main frame.
 public struct CefFinishedLoad: Equatable, Sendable {
     /// Chromium's ERR_ABORTED: stopped, replaced by another load, or turned into a download.
     public static let aborted = -3

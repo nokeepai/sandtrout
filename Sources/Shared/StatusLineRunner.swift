@@ -3,20 +3,20 @@ import Foundation
 /// The work behind `ht statusline`, which Claude runs on every statusline refresh (a few times a
 /// second per busy agent; ~43,000 `ht` processes in two days). The `ht` process itself is
 /// unavoidable, so everything it starts is trimmed instead:
-/// - Tako only hears about a refresh when a field it reads changed (or after a long quiet spell).
+/// - Sandtrout only hears about a refresh when a field it reads changed (or after a long quiet spell).
 /// - The user's own statusline output is reused for identical input within a short TTL, so a
 ///   python statusline isn't started again for a refresh that would print the same thing.
 /// - A plain command (`python3 /path/script.py statusline`) is started directly, not via `sh -c`.
 enum StatusLineRunner {
     /// How long the user's statusline output is reused for identical input.
     static let outputTTL: TimeInterval = 2
-    /// Unchanged telemetry is still re-sent this often, so a restarted Tako catches up.
+    /// Unchanged telemetry is still re-sent this often, so a restarted Sandtrout catches up.
     static let reportHeartbeat: TimeInterval = 30
 
-    // MARK: - Reporting to Tako
+    // MARK: - Reporting to Sandtrout
 
-    /// The statusline fields Tako reads (cost, context, model, rate limits), canonicalized. Two
-    /// refreshes with the same digest tell Tako nothing new.
+    /// The statusline fields Sandtrout reads (cost, context, model, rate limits), canonicalized. Two
+    /// refreshes with the same digest tell Sandtrout nothing new.
     static func reportDigest(_ input: Data) -> String {
         guard let json = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] else { return "" }
         let relevant: [String: Any] = [
@@ -28,7 +28,7 @@ enum StatusLineRunner {
         return canonicalHash(relevant)
     }
 
-    /// Whether this refresh should be sent to Tako, recording it when so. The last report's digest
+    /// Whether this refresh should be sent to Sandtrout, recording it when so. The last report's digest
     /// is a small file per session; its mtime is when it was sent.
     static func reportDue(session: String, input: Data, directory: URL = cacheDirectory, now: Date = Date()) -> Bool {
         let file = directory.appendingPathComponent(safeName(session) + ".report")
@@ -45,7 +45,7 @@ enum StatusLineRunner {
     // MARK: - The user's own statusline
 
     /// The user's statusLine command, from the settings of the account this agent runs under:
-    /// `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`. Tako's own command is
+    /// `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json`. Sandtrout's own command is
     /// ignored so a settings file that points back at `ht statusline` can't recurse.
     static func userCommand(environment: [String: String], home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String? {
         let root = environment["CLAUDE_CONFIG_DIR"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }

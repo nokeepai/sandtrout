@@ -10,7 +10,7 @@ enum ChannelEvent {
 }
 
 /// The `ht mcp` side of channel delivery. Each message is acknowledged on the poll after it was
-/// written to Claude's stdin pipe, so Tako records "delivered" only for what actually reached
+/// written to Claude's stdin pipe, so Sandtrout records "delivered" only for what actually reached
 /// Claude, and types anything unconfirmed instead. Acks ride on the next long-poll, so
 /// confirming costs no extra request.
 struct ChannelPoller {

@@ -1,0 +1,29 @@
+# A user service: installed by server/install.sh, off until `trout-server setup --on actions` or you enable it.
+[Unit]
+Description=Sandtrout scheduled tasks
+StartLimitIntervalSec=0
+# As in trout-server.service.
+# rebrand:keep-start: the unit's name before
+Conflicts=tako-schedule.service
+# rebrand:keep-end
+# After going back to a version without a scheduler it stays off instead of failing forever.
+# rebrand:keep-start: the scheduler's file keeps its name, see legacy_names.py
+ConditionPathExists=%h/.local/share/trout-server/current/schedule/tako-schedule
+
+[Service]
+Type=exec
+ExecStart=%h/.local/share/trout-server/current/schedule/tako-schedule serve
+# rebrand:keep-end
+WorkingDirectory=%h
+Environment=PATH=%h/.local/bin:%h/.local/node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=GIT_TERMINAL_PROMPT=0
+Environment=DISABLE_AUTOUPDATER=1
+Restart=always
+RestartSec=5
+UMask=0077
+LimitCORE=0
+# A task that runs out of memory fails with its output. The default ends the whole worker with it.
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target

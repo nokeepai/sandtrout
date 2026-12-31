@@ -1,7 +1,7 @@
 #!/bin/bash
-# End-to-end test of Tako Link: two hidden Debug instances on this Mac (A "Alex" and B "Blake",
+# End-to-end test of Sandtrout Link: two hidden Debug instances on this Mac (A "Alex" and B "Blake",
 # each with its own HT_HOME and browser port) turn Link on, find each other over Bonjour, pair
-# (both confirm the code with `ht link confirm`), and their Sumis (fake Claude CLIs driving the
+# (both confirm the code with `ht link confirm`), and their Naibs (fake Claude CLIs driving the
 # real `ht mcp` and its peer tool) exchange a chat, an ask and an approved answer. Prints one
 # PASS/FAIL line per check; exits non-zero if any failed.
 #
@@ -11,21 +11,20 @@
 # Optional: macOS may ask once whether the Debug app may find devices on the local network
 # (Bonjour), and the firewall whether it may accept incoming connections; allow both.
 #
-# Safety: `ht` is pointed at each instance's HT_HOME (a surrounding Tako's session variables are
-# dropped); only processes carrying this run's marker are signalled; the installed app, ~/.tako
+# Safety: `ht` is pointed at each instance's HT_HOME (a surrounding Sandtrout's session variables are
+# dropped); only processes carrying this run's marker are signalled; the installed app, ~/.sandtrout
 # and ~/.hyperterm are never touched. Both data folders are removed at the end.
 set -u
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-APP="$ROOT/build/DerivedData/Build/Products/Debug/Tako.app"
-EXE="$APP/Contents/MacOS/Tako"
+APP="$ROOT/build/DerivedData/Build/Products/Debug/Sandtrout.app"
+EXE="$APP/Contents/MacOS/Sandtrout"
 HT="$APP/Contents/Resources/bin/ht"
 HOME_A="${TAKO_LINK_HOME_A:-$HOME/.tako-linkA}"
 HOME_B="${TAKO_LINK_HOME_B:-$HOME/.tako-linkB}"
 RUN="link$$x$(date +%s)"
-for home in "$HOME_A" "$HOME_B"; do
-  case "$home" in "$HOME/.tako"|"$HOME/.hyperterm"|"$HOME/.tako-dev"|"$HOME"|/) echo "refusing HT_HOME $home"; exit 2 ;; esac
-done
+. "$ROOT/scripts/own-folders.sh"
+for home in "$HOME_A" "$HOME_B"; do refuse_own_folder "$home" || exit 2; done # they are deleted below
 unset HT_SOCKET HT_SESSION_ID HT_LABEL HT_HOOK_TOKEN HT_CHANNELS HT_MCP_EAGER HT_PORT HT_HOME
 
 PASSED=0; FAILED=0; FAILURES=()
@@ -48,7 +47,7 @@ status() {
 WORK=$(mktemp -d /tmp/tako-link.XXXXXX)
 PIDS=()
 alive() { kill -0 "$1" 2>/dev/null; }
-quit_tako() {
+quit_sandtrout() {
   osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($1).terminate" >/dev/null 2>&1
   for _ in $(seq 1 100); do alive "$1" || return 0; sleep 0.05; done
   return 1
@@ -56,7 +55,7 @@ quit_tako() {
 # Processes carrying this run's marker in their environment.
 marked() { ps -axwwE -o pid=,command= | grep -F " TAKO_E2E_RUN=$RUN" | grep -v grep | awk '{print $1}'; }
 cleanup() {
-  for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && alive "$pid" && { quit_tako "$pid" || kill -9 "$pid"; }; done
+  for pid in "${PIDS[@]:-}"; do [ -n "$pid" ] && alive "$pid" && { quit_sandtrout "$pid" || kill -9 "$pid"; }; done
   sleep 0.5
   marked | xargs kill -9 2>/dev/null
   rm -rf "$WORK" "$HOME_A" "$HOME_B"
@@ -69,7 +68,7 @@ if [ "${LINK_BUILD:-1}" = 1 ]; then
   if [ ! -x "$EXE" ] || [ -n "$(find Sources project.yml -newer "$EXE" -print -quit)" ]; then
     echo "building Debug…"
     xcodegen generate >/dev/null
-    xcodebuild -project Tako.xcodeproj -scheme Tako -configuration Debug -derivedDataPath build/DerivedData build 2>&1 \
+    xcodebuild -project Sandtrout.xcodeproj -scheme Sandtrout -configuration Debug -derivedDataPath build/DerivedData build 2>&1 \
       | grep -E "error:|BUILD (SUCCEEDED|FAILED)" | sort -u
   fi
 fi
@@ -83,12 +82,12 @@ export PATH="$WORK/fakebin:\$PATH"
 PS1='%~ %# '
 unset HISTFILE
 EOF
-# Fake Claude Code, as in smoke.sh, but its prompt hook carries the prompt, so Tako can tell the
-# user's turns from Tako's and peers'. A line with "!" runs what follows the first "!".
+# Fake Claude Code, as in smoke.sh, but its prompt hook carries the prompt, so Sandtrout can tell the
+# user's turns from Sandtrout's and peers'. A line with "!" runs what follows the first "!".
 cat > "$WORK/fakebin/claude" <<'EOF'
 #!/bin/bash
 [ "${FAKE_CLAUDE:-}" = 1 ] || FAKE_CLAUDE=1 exec -a claude /bin/bash "$0" "$@"
-HT="${HT_HOME:-$HOME/.tako}/bin/ht"
+HT="${HT_HOME:-$HOME/.sandtrout}/bin/ht"
 SID=fake CONFIG=
 while [ $# -gt 0 ]; do
   case $1 in --session-id) SID=$2; shift ;; --mcp-config=*) [ -z "$CONFIG" ] && CONFIG=${1#--mcp-config=} ;; esac
@@ -100,7 +99,7 @@ if [ -n "$CONFIG" ]; then
   server=()
   while IFS= read -r part; do server+=("$part"); done < <(python3 -c '
 import json, sys
-s = json.load(open(sys.argv[1]))["mcpServers"]["tako"]
+s = json.load(open(sys.argv[1]))["mcpServers"]["sandtrout"]
 print("\n".join([s["command"]] + s.get("args", [])))' "$CONFIG")
   pipes=$(mktemp -d); mkfifo "$pipes/in" "$pipes/out"
   ( trap '' HUP; exec "${server[@]}" ) <"$pipes/in" >"$pipes/out" &
@@ -125,7 +124,7 @@ while printf '> ' && IFS= read -r line; do
 done
 EOF
 chmod +x "$WORK/fakebin/claude"
-# An MCP client run inside Sumi's terminal, so Tako traces its calls to Sumi.
+# An MCP client run inside Naib's terminal, so Sandtrout traces its calls to Naib.
 cat > "$WORK/mcp_client.py" <<'EOF'
 import json, os, subprocess, sys
 p = subprocess.Popen([os.path.join(os.environ["HT_HOME"], "bin", "ht"), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -147,13 +146,13 @@ json.dump(out, open(sys.argv[2] + ".tmp", "w")); os.rename(sys.argv[2] + ".tmp",
 EOF
 # result FILE INDEX: the text of one call.
 result() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["calls"][int(sys.argv[2])]["text"])' "$1" "$2"; }
-# mcp A|B PREFIX CALLS_JSON NAME: runs the calls from inside that instance's Sumi in a turn whose
-# prompt is PREFIX: "tell Blake: …" is the user's own order, "Tako: " a turn Tako started.
+# mcp A|B PREFIX CALLS_JSON NAME: runs the calls from inside that instance's Naib in a turn whose
+# prompt is PREFIX: "tell Blake: …" is the user's own order, "Sandtrout: " a turn Sandtrout started.
 mcp() {
   local who=$1 prefix=$2 name=$4
   printf '%s' "$3" > "$WORK/$name.json"
-  if [ "$who" = A ]; then hta send @sumi "${prefix}!python3 $WORK/mcp_client.py $WORK/$name.json $WORK/$name.out" >/dev/null
-  else htb send @sumi "${prefix}!python3 $WORK/mcp_client.py $WORK/$name.json $WORK/$name.out" >/dev/null; fi
+  if [ "$who" = A ]; then hta send @naib "${prefix}!python3 $WORK/mcp_client.py $WORK/$name.json $WORK/$name.out" >/dev/null
+  else htb send @naib "${prefix}!python3 $WORK/mcp_client.py $WORK/$name.json $WORK/$name.out" >/dev/null; fi
   wait_until 30 test -s "$WORK/$name.out"
 }
 
@@ -204,20 +203,20 @@ paired() { status A 'any(p["name"] == "Blake" for p in s["peers"])' && status B 
 check "both confirmed: each stores the other" wait_until 10 paired
 check "peers persist in link.json (0600), key in link-key (0600)" sh -c "grep -q Blake '$HOME_A/link.json' && [ \$(stat -f %Lp '$HOME_A/link-key') = 600 ] && [ \$(stat -f %Lp '$HOME_A/link.json') = 600 ]"
 
-echo "== Sumis"
-hta sumi >/dev/null; htb sumi >/dev/null
-sumis_ready() { hta read @sumi 2>/dev/null | grep -q 'fake-claude ready (1 mcp)' && htb read @sumi 2>/dev/null | grep -q 'fake-claude ready (1 mcp)'; }
-check "both Sumis up with their MCP server" wait_until 30 sumis_ready
+echo "== Naibs"
+hta naib >/dev/null; htb naib >/dev/null
+naibs_ready() { hta read @naib 2>/dev/null | grep -q 'fake-claude ready (1 mcp)' && htb read @naib 2>/dev/null | grep -q 'fake-claude ready (1 mcp)'; }
+check "both Naibs up with their MCP server" wait_until 30 naibs_ready
 
-# A's user tells A's Sumi what to send, in their own words: that one message goes at once.
-mcp A "tell Blake: hi from Alex's Sumi " '[["peer", {"action": "list"}],
- ["peer", {"action": "send", "peer": "Blake", "text": "hi from Alex'"'"'s Sumi"}],
- ["peer", {"action": "send", "peer": "Blake", "text": "hi from Alex'"'"'s Sumi"}],
+# A's user tells A's Naib what to send, in their own words: that one message goes at once.
+mcp A "tell Blake: hi from Alex's Naib " '[["peer", {"action": "list"}],
+ ["peer", {"action": "send", "peer": "Blake", "text": "hi from Alex'"'"'s Naib"}],
+ ["peer", {"action": "send", "peer": "Blake", "text": "hi from Alex'"'"'s Naib"}],
  ["peer", {"action": "send", "peer": "Blake", "text": "here: ghp_abcdefghijklmnopqrstuvwxyz0123"}],
  ["peer", {"action": "send", "peer": "Bla", "text": "hi"}]]' a1
 call() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["calls"][int(sys.argv[2])]["text"])' "$WORK/$1.out" "$2"; }
 call_has() { call "$1" "$2" | grep -qF -- "$3"; }
-check "peer tool listed for Sumi" python3 -c "import json,sys; o=json.load(open('$WORK/a1.out')); sys.exit(0 if any(t['name']=='peer' for t in o['tools']['result']['tools']) else 1)"
+check "peer tool listed for Naib" python3 -c "import json,sys; o=json.load(open('$WORK/a1.out')); sys.exit(0 if any(t['name']=='peer' for t in o['tools']['result']['tools']) else 1)"
 check "peer list: Blake online" call_has a1 0 "- Blake: online"
 check "\"tell Blake: …\" in the user's prompt: sent at once" [ "$(call a1 1)" = "sent to Blake" ]
 check "the same line can't send twice: the second waits for approval" call_has a1 2 "awaiting the user's approval"
@@ -232,12 +231,12 @@ got_both() { status B 'any(i["kind"] == "chat" and i["incoming"] for i in s["inb
 check "B received the chat and the ask" wait_until 10 got_both
 one_chat() { status B 'len([i for i in s["inbox"] if i["kind"] == "chat"]) == 1'; }
 check "  … and only one chat (the denied copy never left)" one_chat
-check "B's Sumi got them as <peer-message>" wait_until 10 sh -c "HT_HOME='$HOME_B' '$HT' read @sumi -n 80 | grep -q 'peer-message from=\"Alex\" kind=\"ask\"'"
+check "B's Naib got them as <peer-message>" wait_until 10 sh -c "HT_HOME='$HOME_B' '$HT' read @naib -n 80 | grep -q 'peer-message from=\"Alex\" kind=\"ask\"'"
 REQ=$(status B '[i["request_id"] for i in s["inbox"] if i["kind"] == "ask"][0]')
 check "events.jsonl logs peer, kind and size, never the text" sh -c "grep -q '\"kind\":\"link\"' '$HOME_B/events.jsonl' && grep '\"kind\":\"link\"' '$HOME_B/events.jsonl' | grep -q '\"message\":\"ask\"' && ! grep -q 'working on' '$HOME_B'/events*.jsonl && ! grep -q 'working on' '$HOME_A'/events*.jsonl"
 
-# B's Sumi answers in a turn Tako started (not B's user): it waits for B's approval.
-mcp B "Tako: " '[["peer", {"action": "answer", "request_id": "'"$REQ"'", "text": "@api is refactoring auth"}],
+# B's Naib answers in a turn Sandtrout started (not B's user): it waits for B's approval.
+mcp B "Sandtrout: " '[["peer", {"action": "answer", "request_id": "'"$REQ"'", "text": "@api is refactoring auth"}],
  ["peer", {"action": "list"}]]' b1
 check "answer outside the user's turn awaits approval" call_has b1 0 "awaiting the user's approval"
 check "  … shown to B's user with the exact text" status B 'len(s["approvals"]) == 1 and s["approvals"][0]["text"] == "@api is refactoring auth"'
@@ -246,8 +245,8 @@ APPROVAL=$(status B 's["approvals"][0]["id"]')
 htb link approve "$APPROVAL" "@api is refactoring auth (2 files left)" >/dev/null
 answered() { status A 'any(i["kind"] == "answer" and i["incoming"] and i["text"] == "@api is refactoring auth (2 files left)" for i in s["inbox"])'; }
 check "B's user approves (edited): A receives the answer" wait_until 10 answered
-check "A's Sumi got the answer as <peer-message>" wait_until 10 sh -c "HT_HOME='$HOME_A' '$HT' read @sumi -n 80 | grep -q 'kind=\"answer\" request_id=\"q-'"
-check "B's Sumi heard the approval" wait_until 10 sh -c "HT_HOME='$HOME_B' '$HT' read @sumi -n 80 | grep -q 'the user approved your answer to Alex (with edits)'"
+check "A's Naib got the answer as <peer-message>" wait_until 10 sh -c "HT_HOME='$HOME_A' '$HT' read @naib -n 80 | grep -q 'kind=\"answer\" request_id=\"q-'"
+check "B's Naib heard the approval" wait_until 10 sh -c "HT_HOME='$HOME_B' '$HT' read @naib -n 80 | grep -q 'the user approved your answer to Alex (with edits)'"
 
 echo "== unpair"
 htb link unpair Alex >/dev/null
@@ -259,7 +258,7 @@ hta link off >/dev/null
 check "Link off: stops listening" status A 's["status"] == "Off" and not s["nearby"]'
 
 echo "== quit"
-for pid in "${PIDS[@]}"; do quit_tako "$pid" || kill -9 "$pid"; done
+for pid in "${PIDS[@]}"; do quit_sandtrout "$pid" || kill -9 "$pid"; done
 PIDS=()
 sleep 0.5
 left=$(marked | wc -l | tr -d ' ')

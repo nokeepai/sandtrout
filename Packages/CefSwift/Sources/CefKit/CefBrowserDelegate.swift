@@ -68,7 +68,7 @@ public protocol CefBrowserDelegate: AnyObject {
     func browser(_ b: CefBrowser, decideWindowOpenFor request: CefWindowOpenRequest) -> CefWindowOpenAction
     /// The browser finished closing; release any references to it.
     func browserDidClose(_ b: CefBrowser)
-    /// Tako patch: whether console messages are wanted. If not, CEF's callback returns at once
+    /// Sandtrout patch: whether console messages are wanted. If not, CEF's callback returns at once
     /// and the message isn't written to CEF's log either; DevTools still gets it.
     var wantsConsoleMessages: Bool { get }
     /// A console message was logged by the page.
@@ -107,7 +107,7 @@ public protocol CefBrowserDelegate: AnyObject {
     /// The context menu was dismissed (canceled or a command was chosen).
     func browserContextMenuDidClose(_ b: CefBrowser)
 
-    /// Tako patch: whether a page's file input may open the system's file chooser. Default: yes.
+    /// Sandtrout patch: whether a page's file input may open the system's file chooser. Default: yes.
     func browserMayShowFileDialog(_ b: CefBrowser) -> Bool
 
     // MARK: Permissions
@@ -249,10 +249,10 @@ public struct CefBrowserOptions {
     /// Chromium drive gestures itself.
     public var forwardsRawTouchEvents: Bool = false
 
-    /// Tako patch: whether an offscreen browser paints only when its host sends a begin-frame. When
+    /// Sandtrout patch: whether an offscreen browser paints only when its host sends a begin-frame. When
     /// false, Chromium keeps the time, at `frameRate`, and does nothing while the page stands still.
     public var hostDrivesFrames = true
-    /// Tako patch: the most frames a second an offscreen browser paints.
+    /// Sandtrout patch: the most frames a second an offscreen browser paints.
     public var frameRate: Int32 = 60
 
     public init() {}

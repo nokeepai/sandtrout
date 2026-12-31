@@ -1,6 +1,6 @@
 import Foundation
 
-/// What an agent asks Tako's browser to open: a URL, an address as typed in the bar, or a path to
+/// What an agent asks Sandtrout's browser to open: a URL, an address as typed in the bar, or a path to
 /// a local file (an HTML artifact). Paths are resolved here, in the caller's directory, because
 /// the app doesn't know where the agent was standing.
 enum BrowserTarget {

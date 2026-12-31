@@ -7,3 +7,4 @@ DerivedData/
 Resources/ghostty/
 Resources/terminfo/
 Signing.local.xcconfig
+__pycache__/

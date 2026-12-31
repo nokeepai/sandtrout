@@ -1,0 +1,47 @@
+[
+  {
+    "id": "00000000-0000-4000-8000-0000000000A1",
+    "label": "api",
+    "kind": "claude",
+    "state": "needs-input",
+    "stateDetail": "Bash",
+    "summary": "s",
+    "title": "t",
+    "cwd": "/made/up/shop",
+    "command": "c",
+    "ports": [
+      3000
+    ],
+    "unread": true,
+    "agentSessionId": "c-1",
+    "labelSource": "agent",
+    "activity": "a",
+    "project": "shop",
+    "branch": "tako/api",
+    "conflicts": {
+      "web": [
+        "a.ts"
+      ]
+    },
+    "asleep": false,
+    "delegation": "turn",
+    "detached": false,
+    "subagents": 2,
+    "claims": [
+      "src/*"
+    ],
+    "group": "#research",
+    "place": "server",
+    "changes": "2 files"
+  },
+  {
+    "id": "00000000-0000-4000-8000-0000000000A2",
+    "label": "sumi",
+    "kind": "codex",
+    "state": "working",
+    "cwd": "/made/up/.tako/organizer",
+    "ports": [],
+    "unread": false,
+    "organizer": true
+  }
+]

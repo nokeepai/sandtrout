@@ -1,15 +1,17 @@
 #!/bin/bash
-# End-to-end smoke test of the Debug app: launches it hidden beside the installed Tako with its
+# End-to-end smoke test of the Debug app: launches it hidden beside the installed Sandtrout with its
 # own data folder, drives `ht` and the MCP server, quits, and checks that nothing it started is
 # left running. Prints one PASS/FAIL line per check; exits non-zero if any failed.
 #
 #   scripts/smoke.sh               build if sources changed, then run every check
 #   SMOKE_BUILD=0 scripts/smoke.sh skip the build
-#   SMOKE_KILL=0 / SMOKE_MIGRATION=0  skip the parent-death / ~/.hyperterm migration checks
+#   SMOKE_KILL=0                   skip the parent-death checks
+#   SMOKE_MIGRATION=1              also try the move of an older data folder. Off: the move shows a panel and waits
+#                                  for a click, so nobody answers here. DataDirectoryMigrationTests covers it.
 #
-# Safety: `ht` is pointed at $HT_HOME's socket (the session variables of a surrounding Tako are
+# Safety: `ht` is pointed at $HT_HOME's socket (the session variables of a surrounding Sandtrout are
 # dropped), and only this run's processes are ever signalled: ones carrying TAKO_E2E_RUN=<run id>,
-# descendants of its own Tako pid, or this script's fixture commands. The installed app, ~/.tako
+# descendants of its own Sandtrout pid, or this script's fixture commands. The installed app, ~/.sandtrout
 # and ~/.hyperterm are never touched; the migration check runs against a throwaway HOME.
 #
 # Debugging: SMOKE_DIRECT=dir runs the app binary directly (log and exit status in dir);
@@ -17,19 +19,18 @@
 set -u
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-APP="$ROOT/build/DerivedData/Build/Products/Debug/Tako.app"
-EXE="$APP/Contents/MacOS/Tako"
+APP="$ROOT/build/DerivedData/Build/Products/Debug/Sandtrout.app"
+EXE="$APP/Contents/MacOS/Sandtrout"
 HT="$APP/Contents/Resources/bin/ht"
-E2E_HOME="${TAKO_E2E_HOME:-$HOME/.tako-e2e}"
+E2E_HOME="${TAKO_E2E_HOME:-$HOME/.sandtrout-e2e}"
 # Never the installed app's DevTools port (9339).
 BROWSER_PORT="${TAKO_E2E_BROWSER_PORT:-9447}"
 RUN="e2e$$x$(date +%s)"
 
-case "$E2E_HOME" in
-  "$HOME/.tako"|"$HOME/.hyperterm"|"$HOME/.tako-dev"|"$HOME/.tako-mem"|"$HOME"|/) echo "refusing HT_HOME $E2E_HOME"; exit 2 ;;
-esac
+. "$ROOT/scripts/own-folders.sh"
+refuse_own_folder "$E2E_HOME" || exit 2 # it is deleted below
 
-# This script may run inside a Tako terminal: its session variables would point `ht` at the
+# This script may run inside a Sandtrout terminal: its session variables would point `ht` at the
 # installed app's socket.
 unset HT_SOCKET HT_SESSION_ID HT_LABEL HT_HOOK_TOKEN HT_CHANNELS HT_MCP_EAGER HT_PORT
 export HT_HOME="$E2E_HOME"
@@ -42,14 +43,14 @@ now() { python3 -c 'import time; print(time.time())'; }
 elapsed() { python3 -c "print(round($(now) - $1, 2))"; }
 
 # Short: socket paths must fit in 104 bytes.
-WORK=$(mktemp -d /tmp/tako-e2e.XXXXXX)
+WORK=$(mktemp -d /tmp/sandtrout-e2e.XXXXXX)
 TAKO_PID=""
 
 # --- processes ---------------------------------------------------------------------------
 
 # Which processes are this run's. Three ways, since none sees everything: the marker in a
 # process's environment (unreadable for processes under /usr/bin/login, which runs setuid);
-# a snapshot of Tako's process tree taken before it quit or died (pid and start time, so a
+# a snapshot of Sandtrout's process tree taken before it quit or died (pid and start time, so a
 # reused pid never counts); and commands only this script's fixtures run.
 #   procs.py snap PID FILE                     record PID's descendants
 #   procs.py ours MARKER [--snap FILE] [--fixtures] [--grep REGEX]
@@ -96,12 +97,12 @@ procs() { python3 "$WORK/procs.py" "$@"; }
 marked() { procs ours "$1" ${2:+--grep "$2"}; }
 count_marked() { marked "$@" | wc -l | tr -d ' '; }
 none_marked() { [ "$(count_marked "$@")" = 0 ]; }
-# The Tako pid launched with marker $1.
-tako_pid() { marked "$1" | awk -v e="$EXE" 'index($0, e) { print $1; exit }'; }
+# The Sandtrout pid launched with marker $1.
+sandtrout_pid() { marked "$1" | awk -v e="$EXE" 'index($0, e) { print $1; exit }'; }
 alive() { kill -0 "$1" 2>/dev/null; }
 
 # Quit through AppKit (NSRunningApplication.terminate), as ⌘Q would, for this pid only.
-quit_tako() {
+quit_sandtrout() {
   local pid=$1 start
   start=$(now)
   # SMOKE_SAMPLE=dir: profile the quit (macOS `sample`) to find what holds it up.
@@ -116,7 +117,7 @@ quit_tako() {
 reap_marked() { procs ours "$1" --fixtures | awk '{print $1}' | xargs kill -9 2>/dev/null; true; }
 
 cleanup() {
-  [ -n "$TAKO_PID" ] && alive "$TAKO_PID" && { quit_tako "$TAKO_PID" || kill -9 "$TAKO_PID"; }
+  [ -n "$TAKO_PID" ] && alive "$TAKO_PID" && { quit_sandtrout "$TAKO_PID" || kill -9 "$TAKO_PID"; }
   sleep 0.5
   reap_marked "$RUN"
   rm -rf "$WORK"
@@ -131,7 +132,7 @@ if [ "${SMOKE_BUILD:-1}" = 1 ]; then
     MAIN=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
     [ ! -f Signing.local.xcconfig ] && [ -f "$MAIN/Signing.local.xcconfig" ] && cp "$MAIN/Signing.local.xcconfig" .
     xcodegen generate >/dev/null
-    xcodebuild -project Tako.xcodeproj -scheme Tako -configuration Debug -derivedDataPath build/DerivedData build 2>&1 \
+    xcodebuild -project Sandtrout.xcodeproj -scheme Sandtrout -configuration Debug -derivedDataPath build/DerivedData build 2>&1 \
       | grep -E "error:|BUILD (SUCCEEDED|FAILED)" | sort -u
   fi
 fi
@@ -139,7 +140,7 @@ fi
 
 # An instance left on this data folder by an earlier run: quit it (it is ours by HT_HOME).
 for pid in $(ps -axwwE -o pid=,command= | grep -F "$EXE" | grep -F "HT_HOME=$E2E_HOME " | grep -F " TAKO_E2E_RUN=" | awk '{print $1}'); do
-  echo "quitting earlier e2e instance $pid"; quit_tako "$pid" || kill -9 "$pid"
+  echo "quitting earlier e2e instance $pid"; quit_sandtrout "$pid" || kill -9 "$pid"
 done
 
 # --- fixtures ----------------------------------------------------------------------------
@@ -166,12 +167,12 @@ unset HISTFILE
 EOF
 cat > "$WORK/fakebin/claude" <<'EOF'
 #!/bin/bash
-# Fake Claude Code: no network, no login. Starts the "tako" MCP server named in --mcp-config like
+# Fake Claude Code: no network, no login. Starts the "sandtrout" MCP server named in --mcp-config like
 # the real CLI does (so its lifecycle is real), reports hooks with `ht hook`, and runs lines typed
-# at it that start with "!" as shell commands. Runs as argv[0] "claude", which is how Tako's
+# at it that start with "!" as shell commands. Runs as argv[0] "claude", which is how Sandtrout's
 # process inspector recognises the CLI.
 [ "${FAKE_CLAUDE:-}" = 1 ] || FAKE_CLAUDE=1 exec -a claude /bin/bash "$0" "$@"
-HT="${HT_HOME:-$HOME/.tako}/bin/ht"
+HT="${HT_HOME:-$HOME/.sandtrout}/bin/ht"
 SID=fake CONFIG=
 while [ $# -gt 0 ]; do
   case $1 in --session-id) SID=$2; shift ;; --mcp-config=*) [ -z "$CONFIG" ] && CONFIG=${1#--mcp-config=} ;; esac
@@ -184,11 +185,11 @@ if [ -n "$CONFIG" ]; then
   server=()
   while IFS= read -r part; do server+=("$part"); done < <(python3 -c '
 import json, sys
-s = json.load(open(sys.argv[1]))["mcpServers"]["tako"]
+s = json.load(open(sys.argv[1]))["mcpServers"]["sandtrout"]
 print("\n".join([s["command"]] + s.get("args", [])))' "$CONFIG")
   # Pipes held open for the agent's life, as the CLI holds its MCP servers' stdio (bash 3.2: no coproc).
   pipes=$(mktemp -d); mkfifo "$pipes/in" "$pipes/out"
-  # The server ignores SIGHUP and a stray job keeps its stdin open, so when Tako dies outright
+  # The server ignores SIGHUP and a stray job keeps its stdin open, so when Sandtrout dies outright
   # only the server's parent-death watch can end it; the job is left for the next launch's sweep.
   ( trap '' HUP; exec "${server[@]}" ) <"$pipes/in" >"$pipes/out" &
   exec 3>"$pipes/in" 4<"$pipes/out"
@@ -211,7 +212,7 @@ EOF
 chmod +x "$WORK/fakebin/claude"
 (cd "$WORK/repo" && git init -q && echo one > a.txt && git add . && git -c user.name=e2e -c user.email=e2e@localhost commit -qm init && echo two >> a.txt)
 
-# An MCP client run from inside the fake agent's terminal, so Tako traces it to an agent.
+# An MCP client run from inside the fake agent's terminal, so Sandtrout traces it to an agent.
 cat > "$WORK/mcp_client.py" <<'EOF'
 import json, os, subprocess, sys, time
 p = subprocess.Popen([os.path.join(os.environ["HT_HOME"], "bin", "ht"), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -238,13 +239,13 @@ import json, sys
 o = json.load(open(sys.argv[1]))
 def check(name, ok, detail=""): print(("PASS " if ok else "FAIL ") + "mcp " + name + ("" if ok else f" — {detail}"[:200]))
 init = o["initialize"].get("result", {})
-check("initialize", init.get("serverInfo", {}).get("name") == "tako" and "tools" in init.get("capabilities", {}), init)
+check("initialize", init.get("serverInfo", {}).get("name") == "sandtrout" and "tools" in init.get("capabilities", {}), init)
 tools = o["tools"].get("result", {}).get("tools", [])
 names = {t["name"] for t in tools}
 expected = {"list_terminals", "send_message", "read_terminal", "set_status", "rename_terminal", "restart_server", "stop_server",
             "start_agent", "open_in_browser", "start_server", "wait_for", "agent_changes", "team_board",
             "server_logs", "notify_user", "task_result"}
-check("tools/list names (mcp__tako__*)", names == expected, sorted(names ^ expected))
+check("tools/list names (mcp__sandtrout__*)", names == expected, sorted(names ^ expected))
 loaded = {t["name"] for t in tools if (t.get("_meta") or {}).get("anthropic/alwaysLoad")}
 check("tools/list _meta alwaysLoad", loaded == {"list_terminals", "send_message", "read_terminal", "set_status"}, sorted(loaded))
 calls = o["calls"]
@@ -273,13 +274,13 @@ launch() {
   if [ -n "${SMOKE_DIRECT:-}" ]; then
     # Debugging: run the binary directly to keep its log and exit status in $SMOKE_DIRECT.
     ( HT_HOME="$E2E_HOME" ZDOTDIR="$WORK/zdot" TAKO_E2E_RUN="$marker" "$EXE" -browserPort "$BROWSER_PORT" \
-        >"$SMOKE_DIRECT/tako-$1.log" 2>&1; echo "exit $?" >>"$SMOKE_DIRECT/tako-$1.log" ) &
+        >"$SMOKE_DIRECT/sandtrout-$1.log" 2>&1; echo "exit $?" >>"$SMOKE_DIRECT/sandtrout-$1.log" ) &
   else
     open -n -g -j --env HT_HOME="$E2E_HOME" --env ZDOTDIR="$WORK/zdot" --env TAKO_E2E_RUN="$marker" "$APP" --args -browserPort "$BROWSER_PORT"
   fi
   TAKO_PID=""
   for _ in $(seq 1 100); do
-    [ -z "$TAKO_PID" ] && TAKO_PID=$(tako_pid "$marker")
+    [ -z "$TAKO_PID" ] && TAKO_PID=$(sandtrout_pid "$marker")
     [ -n "$TAKO_PID" ] && "$HT" ls >/dev/null 2>&1 && return 0
     sleep 0.2
   done
@@ -324,7 +325,7 @@ wait_until 10 screen_has @sh1 '%' >/dev/null
 if wait_until 10 screen_has @sh1 smoke-42; then pass "ht send/read round trip (shell)"
 else fail "ht send/read round trip (shell)" "$("$HT" read @sh1 -n 8 2>&1 | tr '\n' '|' | cut -c1-300)"; fi
 check "fake agents up with their MCP server" wait_until 20 sh -c "'$HT' read @fake 2>/dev/null | grep -q 'fake-claude ready (1 mcp)' && '$HT' read @peer 2>/dev/null | grep -q 'fake-claude ready (1 mcp)'"
-check "ht doctor answers" sh -c "'$HT' doctor | grep -q 'Tako doctor'"
+check "ht doctor answers" sh -c "'$HT' doctor | grep -q 'Sandtrout doctor'"
 
 # MCP, from inside @fake.
 cat > "$WORK/calls.json" <<EOF
@@ -359,7 +360,7 @@ check "events.jsonl rotated (events.1.jsonl)" sh -c "[ -f '$E2E_HOME/events.1.js
 "$HT" send @sh2 'sleep 4242 &!' >/dev/null
 "$HT" send @sh1 'nohup sleep 4343 >/dev/null 2>&1 &!' >/dev/null
 check "background jobs started" wait_until 5 sh -c "pgrep -fx 'sleep 4242' >/dev/null && pgrep -fx 'sleep 4343' >/dev/null"
-sleep 6 # one inspector poll (2.5 s; 5 s while Tako is in the background) records them
+sleep 6 # one inspector poll (2.5 s; 5 s while Sandtrout is in the background) records them
 "$HT" close @sh2 >/dev/null
 check "ht close: @sh2 gone from ht ls" wait_until 5 sh -c "! '$HT' ls | grep -q '@sh2'"
 job_4242_gone() { [ -z "$(procs ours "$RUN.1" --fixtures --grep '^sleep 4242$')" ]; }
@@ -367,14 +368,14 @@ check "ht close: its disowned job stopped" wait_until 5 job_4242_gone
 
 check "ht mcp servers running under the agents" [ "$(count_marked "$RUN.1" 'bin/ht mcp$')" -ge 2 ]
 
-# A working agent would make quit ask "Quit Tako?" first (a dialog, even when hidden).
+# A working agent would make quit ask "Quit Sandtrout?" first (a dialog, even when hidden).
 at_rest() { ! "$HT" ls --json | grep -q '"state" : "working"'; }
 check "every session at rest before quit" wait_until 10 at_rest
 
 echo "== quit 1"
 procs snap "$TAKO_PID" "$WORK/snap1"
 check "process snapshot has the sessions' shells" [ "$(python3 -c "import json; print(len(json.load(open('$WORK/snap1'))))")" -ge 8 ]
-if quit_tako "$TAKO_PID"; then
+if quit_sandtrout "$TAKO_PID"; then
   if python3 -c "import sys; sys.exit(0 if $QUIT_SECS < 3 else 1)"; then pass "quit in ${QUIT_SECS}s (< 3 s)"; else fail "quit in ${QUIT_SECS}s (< 3 s)"; fi
 else
   fail "quit" "still running after ${QUIT_SECS}s"; kill -9 "$TAKO_PID"
@@ -421,14 +422,14 @@ else
   LAST=2
 fi
 procs snap "$TAKO_PID" "$WORK/snap$LAST"
-quit_tako "$TAKO_PID" || kill -9 "$TAKO_PID"
+quit_sandtrout "$TAKO_PID" || kill -9 "$TAKO_PID"
 sleep 0.5
 leftovers_after "$RUN.$LAST" "final quit: nothing left" --snap "$WORK/snap$LAST" --fixtures
 TAKO_PID=""
 
-if [ "${SMOKE_MIGRATION:-1}" = 1 ]; then
-  echo "== ~/.hyperterm → ~/.tako migration (throwaway HOME)"
-  FH=$(mktemp -d /tmp/tako-mig.XXXXXX)
+if [ "${SMOKE_MIGRATION:-0}" = 1 ]; then
+  echo "== ~/.hyperterm → ~/.sandtrout migration (throwaway HOME)"
+  FH=$(mktemp -d /tmp/sandtrout-mig.XXXXXX)
   mkdir -p "$FH/.hyperterm"; echo '[]' > "$FH/.hyperterm/sessions.json"; echo keep > "$FH/.hyperterm/marker"
   # CoreFoundation takes the home folder from CFFIXED_USER_HOME, not $HOME. Prove `ht` (same
   # API as the app) resolves into the throwaway home before letting the app run without HT_HOME.
@@ -437,10 +438,10 @@ if [ "${SMOKE_MIGRATION:-1}" = 1 ]; then
     # Run directly, not through `open`, so the app gets exactly the environment just proven.
     env -u HT_HOME HOME="$FH" CFFIXED_USER_HOME="$FH" TAKO_E2E_RUN="$RUN.mig" "$EXE" -browserPort "$BROWSER_PORT" >/dev/null 2>&1 &
     TAKO_PID=$!
-    check "migration: app answers on the moved folder" wait_until 20 sh -c "[ -S '$FH/.tako/control.sock' ] && env -u HT_HOME HOME='$FH' CFFIXED_USER_HOME='$FH' '$HT' ls >/dev/null 2>&1"
-    check "migration: ~/.tako holds the old data" sh -c "[ -d '$FH/.tako' ] && [ ! -L '$FH/.tako' ] && grep -q keep '$FH/.tako/marker'"
-    check "migration: ~/.hyperterm is a link to ~/.tako" sh -c "[ -L '$FH/.hyperterm' ] && [ \"\$(readlink '$FH/.hyperterm')\" = '$FH/.tako' ]"
-    [ -n "$TAKO_PID" ] && { quit_tako "$TAKO_PID" || kill -9 "$TAKO_PID"; }
+    check "migration: app answers on the moved folder" wait_until 20 sh -c "[ -S '$FH/.sandtrout/control.sock' ] && env -u HT_HOME HOME='$FH' CFFIXED_USER_HOME='$FH' '$HT' ls >/dev/null 2>&1"
+    check "migration: ~/.sandtrout holds the old data" sh -c "[ -d '$FH/.sandtrout' ] && [ ! -L '$FH/.sandtrout' ] && grep -q keep '$FH/.sandtrout/marker'"
+    check "migration: ~/.hyperterm is a link to ~/.sandtrout" sh -c "[ -L '$FH/.hyperterm' ] && [ \"\$(readlink '$FH/.hyperterm')\" = '$FH/.sandtrout' ]"
+    [ -n "$TAKO_PID" ] && { quit_sandtrout "$TAKO_PID" || kill -9 "$TAKO_PID"; }
     TAKO_PID=""
     leftovers_after "$RUN.mig" "migration: quit leaves nothing"
   else

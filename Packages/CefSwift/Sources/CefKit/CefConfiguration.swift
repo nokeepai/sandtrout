@@ -121,7 +121,7 @@ public struct CefConfiguration: Sendable {
     /// helper apps from the bundle layout by default).
     public var browserSubprocessPath: URL?
 
-    /// Tako patch: the app the helpers belong to, for an executable that isn't in it.
+    /// Sandtrout patch: the app the helpers belong to, for an executable that isn't in it.
     public var mainBundlePath: URL?
 
     /// How Chromium encrypts cookies at rest — i.e. whether it creates the

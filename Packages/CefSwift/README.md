@@ -56,25 +56,25 @@ swift package --allow-writing-to-package-directory \
 
 ## Examples
 
-The [`Examples/`](Examples/) directory is a standalone package with three apps:
+The [`Examples/`](https://github.com/Rajaniraiyn/CefSwift/tree/59cad64e124b8efdb6b2ee811963097bb6e689e8/Examples) directory is a standalone package with three apps:
 
 |                                                  |                                                                                                       |
 | :----------------------------------------------: | :---------------------------------------------------------------------------------------------------- |
-|  [![Browser](docs/images/browser.png)][example]  | **Browser** — Arc-style tabbed browser on the Chrome runtime: omnibox, popups, DevTools, `chrome://`. |
-|  [![Gallery](docs/images/gallery.png)][example]  | **Gallery** — embedded `CefWebView` cards mixed with native SwiftUI controls.                         |
-| [![Launcher](docs/images/launcher-catalog.png)][example] | **Launcher** — one app to try every hosting mode and config; click a row, launch its window.  |
+|  [![Browser](https://raw.githubusercontent.com/Rajaniraiyn/CefSwift/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs/images/browser.png)][example]  | **Browser** — Arc-style tabbed browser on the Chrome runtime: omnibox, popups, DevTools, `chrome://`. |
+|  [![Gallery](https://raw.githubusercontent.com/Rajaniraiyn/CefSwift/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs/images/gallery.png)][example]  | **Gallery** — embedded `CefWebView` cards mixed with native SwiftUI controls.                         |
+| [![Launcher](https://raw.githubusercontent.com/Rajaniraiyn/CefSwift/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs/images/launcher-catalog.png)][example] | **Launcher** — one app to try every hosting mode and config; click a row, launch its window.  |
 
-[example]: Examples/
+[example]: https://github.com/Rajaniraiyn/CefSwift/tree/59cad64e124b8efdb6b2ee811963097bb6e689e8/Examples
 
 ### Inside the Launcher
 
 |  Hosting mode                                                   | What you see                                                                       |
 | :-------------------------------------------------------------: | :--------------------------------------------------------------------------------- |
-|     [![Windowed Alloy](docs/images/alloy.png)][example]         | `CefWebView` — CEF renders into a child `NSView` (max compatibility).              |
-|   [![Chrome Window](docs/images/chrome-window.png)][example]    | `CefChromeWindow` — full Chrome runtime, SwiftUI toolbar inline with traffic lights. |
-|     [![OSR / Metal](docs/images/osr-metal.png)][example]        | `CefMetalWebView` — offscreen → `IOSurface` → `CALayer`. Composite native UI over web pixels. |
-|        [![JS Bridge](docs/images/bridge.png)][example]          | `bridge.register` / `window.cefSwift.invoke` — typed Codable round-trips.          |
-|       [![Popups & Tabs](docs/images/popups.png)][example]       | `target=_blank` / `window.open` / ⌘-click routed by the window-open handler.       |
+|     [![Windowed Alloy](https://raw.githubusercontent.com/Rajaniraiyn/CefSwift/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs/images/alloy.png)][example]         | `CefWebView` — CEF renders into a child `NSView` (max compatibility).              |
+|   [![Chrome Window](https://raw.githubusercontent.com/Rajaniraiyn/CefSwift/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs/images/chrome-window.png)][example]    | `CefChromeWindow` — full Chrome runtime, SwiftUI toolbar inline with traffic lights. |
+|     [![OSR / Metal](https://raw.githubusercontent.com/Rajaniraiyn/CefSwift/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs/images/osr-metal.png)][example]        | `CefMetalWebView` — offscreen → `IOSurface` → `CALayer`. Composite native UI over web pixels. |
+|        [![JS Bridge](https://raw.githubusercontent.com/Rajaniraiyn/CefSwift/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs/images/bridge.png)][example]          | `bridge.register` / `window.cefSwift.invoke` — typed Codable round-trips.          |
+|       [![Popups & Tabs](https://raw.githubusercontent.com/Rajaniraiyn/CefSwift/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs/images/popups.png)][example]       | `target=_blank` / `window.open` / ⌘-click routed by the window-open handler.       |
 
 Run any of them:
 
@@ -110,15 +110,15 @@ const reply = await window.cefSwift.invoke('greet', 'World');
 
 Push events the other way with `CefRuntime.shared.bridge.broadcast(event: "tick", data: [...])` — pages subscribe via `window.cefSwift.on('tick', fn)`.
 
-Full reference (typed vs raw handlers, shim auto-injection, transport, security guidance): [docs/configuration.md — JS ↔ Swift bridge](docs/configuration.md#js--swift-bridge).
+Full reference (typed vs raw handlers, shim auto-injection, transport, security guidance): [docs/configuration.md — JS ↔ Swift bridge](https://github.com/Rajaniraiyn/CefSwift/blob/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs/configuration.md#js--swift-bridge).
 
 ## Sandbox
 
-The Chromium macOS sandbox is wired end-to-end. Off by default for ad-hoc dev builds; flip `config.noSandbox = false` to enable it in a properly signed bundle. See [docs/sandbox.md](docs/sandbox.md).
+The Chromium macOS sandbox is wired end-to-end. Off by default for ad-hoc dev builds; flip `config.noSandbox = false` to enable it in a properly signed bundle. See [docs/sandbox.md](https://github.com/Rajaniraiyn/CefSwift/blob/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs/sandbox.md).
 
 ## Documentation
 
-See [`docs/`](docs/) for architecture (hosting modes, OSR/Metal, threading), bundling, configuration (JS bridge, links/popups, context menus), sandboxing, and the auto-update pipeline.
+See [`docs/`](https://github.com/Rajaniraiyn/CefSwift/tree/59cad64e124b8efdb6b2ee811963097bb6e689e8/docs) for architecture (hosting modes, OSR/Metal, threading), bundling, configuration (JS bridge, links/popups, context menus), sandboxing, and the auto-update pipeline.
 
 ## License
 

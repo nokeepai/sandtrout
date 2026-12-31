@@ -13,7 +13,7 @@ import Foundation
 ///   a stale cache are announced as changed. If the server exits, the next request starts it again,
 ///   and the agent is told that what it held is gone (LazyMCPRestart.swift).
 func runLazyMCP(_ args: [String]) -> Never {
-    let usage = "usage: ht mcp-lazy --name <name> [--env-keys A,B] -- <command> <args…>"
+    let usage = "usage: trout mcp-lazy --name <name> [--env-keys A,B] -- <command> <args…>"
     guard let dash = args.firstIndex(of: "--"), dash + 1 < args.count else { fail(usage) }
     var name = "server", envKeys: [String] = []
     var options = args[..<dash].makeIterator()
@@ -69,12 +69,12 @@ func runLazyMCPConfig(_ args: [String]) -> Never {
         let overrides = LazyMCP.codexOverrides(configTOML: toml, ht: ht, eager: eager)
         print(overrides.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " "))
     default:
-        fail("usage: ht mcp-lazy-config <claude|codex>")
+        fail("usage: trout mcp-lazy-config <claude|codex>")
     }
     exit(0)
 }
 
-/// The path this ht was started by (the wrappers use ~/.tako/bin/ht, which survives the app moving).
+/// The path this ht was started by (the wrappers use ~/.sandtrout/bin/ht, which survives the app moving).
 private func selfPath() -> String {
     let invoked = CommandLine.arguments[0]
     if invoked.contains("/") {

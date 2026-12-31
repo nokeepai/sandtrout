@@ -1,7 +1,7 @@
 import AppKit
 import CCef
 import CefSwiftUI
-@testable import Tako
+@testable import Sandtrout
 
 extension Checks {
     // MARK: 4. The user's hands
@@ -244,7 +244,7 @@ extension Checks {
             await wire.send("Input.dispatchMouseEvent", ["type": type, "x": words.x, "y": words.y, "button": "right", "clickCount": 1], seconds: 3)
         }
         await rest(1.5)
-        check(shown == count, "an agent's right click shows the user nothing")
+        check(shown == count, "a maker's right click shows the user nothing")
         check(await wire.run("1+1") == "2", "the page goes on after it")
     }
 
@@ -340,9 +340,9 @@ extension Checks {
         guard await isUp(tile, "hello") != nil, await isUp(own, "hello") != nil, let wire = await wire(tile), let port = await CloudChromium.shared.devToolsPort() else {
             return check(false, "the pages to try from open", tile.cloudPage?.problem ?? "")
         }
-        // A port Tako itself listens on.
-        let mine = TakosPort()
-        guard let takos = mine.port else { return check(false, "a port of Tako's to try") }
+        // A port Sandtrout itself listens on.
+        let mine = SandtroutsPort()
+        guard let sandtrouts = mine.port else { return check(false, "a port of Sandtrout's to try") }
         let lan = Host.current().addresses.filter { $0.contains(".") && !$0.hasPrefix("127.") }
         // The one the page may reach, and that a try is seen when it does arrive.
         check(await wire.run("fetch('/ok').then(r=>r.text())") == "ok", "the page reaches its own box's port")
@@ -350,7 +350,7 @@ extension Checks {
         check(control != nil, "this program reaches the port the page may not")
 
         let addresses = ["127.0.0.1", "localhost", "[::1]", "0.0.0.0", "live-box.localhost"] + lan
-        let targets = addresses.map { "\($0):\(secret)" } + ["127.0.0.1", "localhost"].flatMap { host in [port, AgentBrowser.port, takos].map { "\(host):\($0)" } }
+        let targets = addresses.map { "\($0):\(secret)" } + ["127.0.0.1", "localhost"].flatMap { host in [port, AgentBrowser.port, sandtrouts].map { "\(host):\($0)" } }
         let list = targets.map { "'\($0)'" }.joined(separator: ",")
         let tries = """
         Promise.all([\(list)].flatMap(t=>[
@@ -364,7 +364,7 @@ extension Checks {
         // An image that answers but isn't one tells the page nothing, so the servers are asked too.
         let hits = (try? String(contentsOfFile: environment["LIVE_HITS"] ?? "", encoding: .utf8))?.split(separator: "\n").filter { !$0.hasSuffix("/control") } ?? []
         check(environment["LIVE_HITS"] != nil && hits.isEmpty, "nothing of it arrived at this machine's port", hits.prefix(3).joined(separator: ", "))
-        check(mine.connections == 0, "nothing of it arrived at Tako's", "\(mine.connections) connections")
+        check(mine.connections == 0, "nothing of it arrived at Sandtrout's", "\(mine.connections) connections")
 
         for address in ["file:///etc/hosts", "file:///", "chrome://version", "view-source:http://localhost:\(Self.onBox)/hello.html", "http://127.0.0.1:\(port)/json"] {
             await wire.run("location.href='\(address)';1")
@@ -381,14 +381,14 @@ extension Checks {
         check(await wire.run("typeof RTCPeerConnection") == "undefined", "it has no WebRTC, which would go around the proxy")
         let secrets = ProcessInfo.processInfo.environment.keys.filter { !["PATH", "HOME", "TMPDIR", "MallocNanoZone"].contains($0) }
         if let pid = CloudChromium.shared.pid, let given = Orphans.arguments(pid)?.env.keys {
-            check(Set(given).isDisjoint(with: secrets), "the process has none of Tako's environment", given.sorted().joined(separator: " "))
+            check(Set(given).isDisjoint(with: secrets), "the process has none of Sandtrout's environment", given.sorted().joined(separator: " "))
         }
     }
 }
 
-/// A port of Tako's own: this program listens on it.
+/// A port of Sandtrout's own: this program listens on it.
 @MainActor
-private final class TakosPort {
+private final class SandtroutsPort {
     private let file = socket(AF_INET, SOCK_STREAM, 0)
     private(set) var port: Int?
 

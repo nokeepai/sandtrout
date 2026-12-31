@@ -35,7 +35,7 @@ final class BrowserClient {
     nonisolated(unsafe) private var fileDialogPointer: UnsafeMutablePointer<cef_dialog_handler_t>?
     nonisolated(unsafe) var renderPointer: UnsafeMutablePointer<cef_render_handler_t>?
 
-    /// Tako patch: set before `makeClient()` for a browser of a fenced profile.
+    /// Sandtrout patch: set before `makeClient()` for a browser of a fenced profile.
     var isFenced = false
 
     /// The OSR host (set for offscreen browsers only). When non-nil,
@@ -108,7 +108,7 @@ final class BrowserClient {
             cefRelease(UnsafeMutableRawPointer(browser))
         }
         lifeSpan.pointee.do_close = { _, browser in
-            // Tako patch: a windowed browser lives in a view inside the app's own window.
+            // Sandtrout patch: a windowed browser lives in a view inside the app's own window.
             // Returning false would make CEF send performClose: to that whole window, which
             // the app refuses, leaving the browser half-closed forever (its page, renderer
             // and the 30 Hz pump stay alive). Instead finish the close the documented way:
@@ -203,7 +203,7 @@ final class BrowserClient {
             let status = Int(httpStatus)
             let url = CefStringUtil.takingUserFree(frame.pointee.get_url?(frame)) ?? ""
             MainActor.assumeIsolated {
-                // Tako patch: the page's address and HTTP status, for callers that report what loaded.
+                // Sandtrout patch: the page's address and HTTP status, for callers that report what loaded.
                 if let cefBrowser = client.browser { cefBrowser.delegate?.browser(cefBrowser, didFinishLoad: url, httpStatus: status) }
                 // JS ↔ Swift bridge: late shim injection (see CefBridge docs;
                 // production pages should embed CefBridge.javascriptShim).
@@ -274,7 +274,7 @@ final class BrowserClient {
         display.pointee.on_console_message = { handlerSelf, browser, level, message, source, line in
             cefRelease(browser.map(UnsafeMutableRawPointer.init))
             guard let client = BrowserClient.owner(handlerSelf.map(UnsafeMutableRawPointer.init)) else { return 0 }
-            // Tako patch: a page can send thousands a second, so none is copied or logged for nobody.
+            // Sandtrout patch: a page can send thousands a second, so none is copied or logged for nobody.
             guard MainActor.assumeIsolated({ client.browser?.delegate?.wantsConsoleMessages ?? false }) else { return 1 }
             let message = CefStringUtil.string(from: message)
             let source = CefStringUtil.string(from: source)
@@ -371,7 +371,7 @@ final class BrowserClient {
         }
         downloadPointer = download
 
-        // Tako patch: the app may refuse a page the file chooser.
+        // Sandtrout patch: the app may refuse a page the file chooser.
         let fileDialog = cefAllocate(cef_dialog_handler_t.self, owner: self)
         fileDialog.pointee.on_file_dialog = { handlerSelf, browser, _, _, _, _, _, _, callback in
             cefRelease(browser.map(UnsafeMutableRawPointer.init))
@@ -746,7 +746,7 @@ extension BrowserClient {
                 return 0
             }
         }
-        // Tako patch: a certificate says who the user is, and CEF would show a chooser with theirs.
+        // Sandtrout patch: a certificate says who the user is, and CEF would show a chooser with theirs.
         if isFenced {
             handler.pointee.on_select_client_certificate = { _, browser, _, _, _, count, certificates, callback in
                 cefRelease(browser.map(UnsafeMutableRawPointer.init))

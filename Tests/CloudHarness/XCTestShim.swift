@@ -8,10 +8,48 @@ public enum XCTestShim {
     }
 }
 
+/// A single signal from a background queue. No run loop or ordering semantics.
+public final class XCTestExpectation: @unchecked Sendable {
+    fileprivate let signal = DispatchSemaphore(value: 0)
+    fileprivate let name: String
+    fileprivate init(_ name: String) { self.name = name }
+    public func fulfill() { signal.signal() }
+}
+
 open class XCTestCase: NSObject {
+    private var cleanup: [@MainActor () -> Void] = []
     public required override init() { super.init() }
     open func setUp() {}
     open func tearDown() {}
+    public func expectation(description: String) -> XCTestExpectation { XCTestExpectation(description) }
+    public func wait(for expectations: [XCTestExpectation], timeout: TimeInterval,
+                     file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = DispatchTime.now() + timeout
+        for expectation in expectations where expectation.signal.wait(timeout: deadline) == .timedOut {
+            XCTestShim.fail("Timed out waiting for " + expectation.name, file, line)
+        }
+    }
+
+    /// The runner owns these callbacks. A fixture may invoke tearDown() itself
+    /// from an async test on a background executor to reset between cases.
+    @MainActor public func runTeardownBlocks() {
+        while let block = cleanup.popLast() { block() }
+    }
+    public func addTeardownBlock(_ block: @escaping @MainActor () -> Void) { cleanup.append(block) }
+
+    /// Exercise the work once. Use XCTest in Xcode for performance measurements.
+    public func measure(_ work: () -> Void) { work() }
+}
+
+/// An explicitly requested snapshot that could not run must fail the harness.
+public struct XCTSkip: Error {
+    let reason: String
+    public init(_ reason: String) { self.reason = reason }
+}
+
+public func XCTAssertGreaterThanOrEqual<T: Comparable>(_ a: T, _ b: T, _ message: String = "",
+                                                      file: StaticString = #filePath, line: UInt = #line) {
+    if !(a >= b) { XCTestShim.fail("XCTAssertGreaterThanOrEqual: \(a) and \(b) \(message)", file, line) }
 }
 
 public struct XCTUnwrapError: Error {}

@@ -2,13 +2,20 @@ name: macOS build
 
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
+  # Nothing here builds or tests these; linux.yml tests the scripts.
   pull_request:
+    paths-ignore: ["docs/**", "server/**", "scripts/dedicated/**", "**.md", ".github/workflows/linux.yml"]
   workflow_dispatch:
 
 concurrency:
   group: macos-${{ github.ref }}
-  cancel-in-progress: false
+  # A newer push to a pull request makes the older run's answer worthless.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Pull requests from forks run this too: it reads the code, uses no secrets and writes nothing back.
+permissions:
+  contents: read
 
 jobs:
   ghosttykit:
@@ -22,16 +29,16 @@ jobs:
       matrix:
         include:
           - os: macos-15
-            runner: MACOS_15_RUNNER
             xcode: Xcode_16
           # Xcode 26 compiles the Liquid Glass paths (#if compiler(>=6.2)).
           - os: macos-26
-            runner: MACOS_26_RUNNER
             xcode: Xcode_26
-    runs-on: ${{ vars[matrix.runner] || matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Xcode
         run: |
@@ -56,14 +63,14 @@ jobs:
       - name: Cache Chromium
         uses: actions/cache@v4
         with:
-          path: ~/Library/Caches/Tako/cef
+          path: ~/Library/Caches/Sandtrout/cef
           key: cef-${{ hashFiles('scripts/embed-cef.sh') }}
 
       - name: Build
         run: |
           xcodegen generate
           set -o pipefail
-          xcodebuild -project Tako.xcodeproj -scheme Tako -configuration Debug \
+          xcodebuild -project Sandtrout.xcodeproj -scheme Sandtrout -configuration Debug \
             -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO build 2>&1 \
             | tee build.log | grep -E "error:|warning: .*Sources/|BUILD (SUCCEEDED|FAILED)" || true
           grep -q "BUILD SUCCEEDED" build.log
@@ -74,7 +81,7 @@ jobs:
           TEST_RUNNER_TAKO_CAPTURE_UI: ${{ github.workspace }}/captures
         run: |
           set -o pipefail
-          xcodebuild -project Tako.xcodeproj -scheme Tako -configuration Debug \
+          xcodebuild -project Sandtrout.xcodeproj -scheme Sandtrout -configuration Debug \
             -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO test 2>&1 \
             | tee test.log | grep -E "error:|^NOTE |Test Case .* failed|Executed|TEST (SUCCEEDED|FAILED)" || true
           grep -q "TEST SUCCEEDED" test.log

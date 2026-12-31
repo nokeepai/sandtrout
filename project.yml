@@ -1,4 +1,4 @@
-name: Tako
+name: Sandtrout
 options:
   # Bundle IDs keep the old dev.hyperterm prefix on purpose: changing them would drop the user's
   # UserDefaults, notification permission and folder access (TCC), which are keyed on the ID.
@@ -8,7 +8,7 @@ options:
   createIntermediateGroups: true
 packages:
   # Embedded Chromium for the browser pane: CefSwift at a tested commit (CEF 154), vendored
-  # so Tako can patch its message pump (see Packages/CefSwift/TAKO-PATCHES.md).
+  # so Sandtrout can patch its message pump (see Packages/CefSwift/SANDTROUT-PATCHES.md).
   CefSwift:
     path: Packages/CefSwift
 configFiles:
@@ -24,11 +24,11 @@ settings:
     ENABLE_HARDENED_RUNTIME: NO
     DEAD_CODE_STRIPPING: YES
 targets:
-  Tako:
+  Sandtrout:
     type: application
     platform: macOS
     sources:
-      - path: Sources/Tako
+      - path: Sources/Sandtrout
       - path: Sources/Shared
       - path: Sources/BrowserWire
       - path: Resources/ghostty
@@ -39,8 +39,12 @@ targets:
         buildPhase: resources
       - path: Resources/AppIcon.icns
         buildPhase: resources
-      # Tako's mark and the agents' logos: scripts/make-icon.sh
+      # Sandtrout's mark and the agents' logos: scripts/make-mark.py
       - path: Resources/Mark
+        type: folder
+        buildPhase: resources
+      # Geist, the interface's typeface (OFL): registered by ATSApplicationFontsPath.
+      - path: Resources/Fonts
         type: folder
         buildPhase: resources
     dependencies:
@@ -56,25 +60,26 @@ targets:
       - target: ht
         embed: false
         link: false
-      - target: TakoHelper
+      - target: SandtroutHelper
         embed: false
         link: false
-      - target: TakoBrowser
+      - target: SandtroutBrowser
         embed: false
         link: false
       - package: CefSwift
         product: CefSwiftUI
     info:
-      path: Sources/Tako/App/Info.plist
+      path: Sources/Sandtrout/App/Info.plist
       properties:
-        CFBundleName: Tako
-        CFBundleDisplayName: Tako
+        CFBundleName: Sandtrout
+        CFBundleDisplayName: Sandtrout
         CFBundleIconFile: AppIcon
         CFBundleShortVersionString: "0.2.0"
         CFBundleVersion: "2"
         LSMinimumSystemVersion: "15.0"
         NSPrincipalClass: NSApplication
         NSHighResolutionCapable: true
+        ATSApplicationFontsPath: Fonts
         LSApplicationCategoryType: public.app-category.developer-tools
         # Chromium's allocator is incompatible with the Nano malloc zone.
         LSEnvironment:
@@ -83,14 +88,15 @@ targets:
         # Keep the pre-Liquid Glass window chrome (flush sidebar, plain toolbar items) when
         # built with the macOS 26+ SDK, so every build looks the same.
         UIDesignRequiresCompatibility: true
-        # Tako Link (off by default): Bonjour discovery of friends' Takos on the same network.
-        NSLocalNetworkUsageDescription: "Tako Link lets Tako find your friends' Takos on this network, so your Sumis can message each other."
+        # Sandtrout Link (off by default): Bonjour discovery of friends' Sandtrouts on the same network.
+        NSLocalNetworkUsageDescription: "Sandtrout Link lets Sandtrout find your friends' Sandtrouts on this network, so your Naibs can message each other."
         NSBonjourServices:
           - _tako._tcp
     settings:
       base:
+        # Stays for good, whatever the app is called: macOS ties its settings, web logins and permissions to it.
         PRODUCT_BUNDLE_IDENTIFIER: dev.hyperterm.app
-        PRODUCT_NAME: Tako
+        PRODUCT_NAME: Sandtrout
         OTHER_LDFLAGS: "-lc++"
       # The debug build runs next to the installed app, so it keeps its own preferences.
       configs:
@@ -111,11 +117,11 @@ targets:
           cp -f "$BUILT_PRODUCTS_DIR/ht" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Resources/bin/ht"
           codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Resources/bin/ht"
         basedOnDependencyAnalysis: false
-      - name: Copy Tako terminal defaults
+      - name: Copy Sandtrout terminal defaults
         script: |
           # The tracked config files are the source of truth; Resources/ghostty is only refreshed
           # when libghostty is rebuilt, so copy them into the bundle on every build.
-          cp -f "$SRCROOT/Resources/tako-style.conf" "$SRCROOT/Resources/tako-defaults.conf" \
+          cp -f "$SRCROOT/Resources/sandtrout-style.conf" "$SRCROOT/Resources/sandtrout-defaults.conf" \
             "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Resources/ghostty/"
         basedOnDependencyAnalysis: false
       - name: Embed Chromium
@@ -123,32 +129,32 @@ targets:
           "$SRCROOT/scripts/embed-cef.sh"
         basedOnDependencyAnalysis: false
   # Chromium's renderer/GPU/utility processes; embed-cef.sh copies it into five helper apps.
-  TakoHelper:
+  SandtroutHelper:
     type: tool
     platform: macOS
     sources:
-      - path: Sources/TakoHelper
+      - path: Sources/SandtroutHelper
     dependencies:
       - package: CefSwift
         product: CefKit
     settings:
       base:
-        PRODUCT_NAME: TakoHelper
-  # The Chromium of cloud agents' browsers, a process of its own; embed-cef.sh makes it an app inside Tako.
-  TakoBrowser:
+        PRODUCT_NAME: SandtroutHelper
+  # The Chromium of cloud agents' browsers, a process of its own; embed-cef.sh makes it an app inside Sandtrout.
+  SandtroutBrowser:
     type: tool
     platform: macOS
     sources:
-      - path: Sources/TakoBrowser
+      - path: Sources/SandtroutBrowser
       - path: Sources/BrowserWire
-      - path: Sources/Tako/Browser/FloodGuard.swift
-      - path: Sources/Tako/Steward/ProcessUsage.swift
+      - path: Sources/Sandtrout/Browser/FloodGuard.swift
+      - path: Sources/Sandtrout/Steward/ProcessUsage.swift
     dependencies:
       - package: CefSwift
         product: CefSwiftUI
     settings:
       base:
-        PRODUCT_NAME: TakoBrowser
+        PRODUCT_NAME: SandtroutBrowser
         OTHER_LDFLAGS: "-lc++"
   ht:
     type: tool
@@ -159,24 +165,24 @@ targets:
     settings:
       base:
         PRODUCT_NAME: ht
-  TakoTests:
+  SandtroutTests:
     type: bundle.unit-test
     platform: macOS
     sources:
-      - path: Tests/TakoTests
+      - path: Tests/SandtroutTests
     dependencies:
-      - target: Tako
+      - target: Sandtrout
     settings:
       base:
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Tako.app/Contents/MacOS/Tako"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Sandtrout.app/Contents/MacOS/Sandtrout"
         BUNDLE_LOADER: "$(TEST_HOST)"
         GENERATE_INFOPLIST_FILE: YES
 schemes:
-  Tako:
+  Sandtrout:
     build:
       targets:
-        Tako: all
+        Sandtrout: all
         ht: all
     test:
       targets:
-        - TakoTests
+        - SandtroutTests

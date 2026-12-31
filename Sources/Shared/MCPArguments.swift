@@ -41,10 +41,10 @@ func normalizeToolArguments(_ tool: String, _ arguments: [String: Any]) -> [Stri
 
 // MARK: - Types
 
-/// Each tool's argument schemas by name, workers' and Sumi's together (start_agent has both).
+/// Each tool's argument schemas by name, workers' and Naib's together (start_agent has both).
 private let toolArgumentSchemas: [String: [String: [String: Any]]] = {
     var schemas: [String: [String: [String: Any]]] = [:]
-    for tool in mcpToolList(isSumi: false) + mcpToolList(isSumi: true) {
+    for tool in mcpToolList(isNaib: false) + mcpToolList(isNaib: true) {
         guard let name = tool["name"] as? String,
               let properties = (tool["inputSchema"] as? [String: Any])?["properties"] as? [String: Any] else { continue }
         for (key, value) in properties { schemas[name, default: [:]][key] = value as? [String: Any] ?? [:] }
@@ -114,7 +114,7 @@ private func isBlank(_ value: Any?) -> Bool {
 /// Claude Code defers MCP tools behind ToolSearch; agents spent hundreds of calls loading the
 /// handful they use every turn. `_meta["anthropic/alwaysLoad"]` asks it to load these up front.
 let alwaysLoadedWorkerTools: Set<String> = ["list_terminals", "send_message", "read_terminal", "set_status"]
-let alwaysLoadedSumiTools: Set<String> = ["standup", "list_terminals", "read_terminal", "send_message", "start_agent"]
+let alwaysLoadedNaibTools: Set<String> = ["standup", "list_terminals", "read_terminal", "send_message", "start_agent"]
 
 /// Tools that only look: nothing they do changes a terminal, a file or what the user sees.
 /// standup isn't here, since it moves the "last" its next call reads from.
@@ -123,7 +123,7 @@ let readOnlyTools: Set<String> = [
     "machine_status", "session_history", "recall", "doctor",
 ]
 
-/// Tools that change only the caller's own card, name or board notes, inside Tako.
+/// Tools that change only the caller's own card, name or board notes, inside Sandtrout.
 let harmlessTools: Set<String> = ["set_status", "rename_terminal", "notify_user", "team_board"]
 
 /// MCP's hints, which a client uses to decide what to ask the user about. Only what is true of a

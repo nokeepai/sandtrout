@@ -1,6 +1,6 @@
 // swift-tools-version: 6.0
 // Vendored from https://github.com/Rajaniraiyn/CefSwift at 59cad64e124b8efdb6b2ee811963097bb6e689e8
-// (CEF 154), trimmed to the libraries Tako links. Tako's changes are listed in TAKO-PATCHES.md.
+// (CEF 154), trimmed to the libraries Sandtrout links. Sandtrout's changes are listed in SANDTROUT-PATCHES.md.
 import PackageDescription
 
 let package = Package(

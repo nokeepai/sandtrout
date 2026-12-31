@@ -162,7 +162,7 @@ public final class CefMenuModel {
         raw.pointee.get_type_at?(raw, index) == MENUITEMTYPE_SEPARATOR
     }
 
-    /// Tako patch: whether the item at `index` can be chosen.
+    /// Sandtrout patch: whether the item at `index` can be chosen.
     public func isEnabled(at index: Int) -> Bool {
         (raw.pointee.is_enabled_at?(raw, index) ?? 1) != 0
     }

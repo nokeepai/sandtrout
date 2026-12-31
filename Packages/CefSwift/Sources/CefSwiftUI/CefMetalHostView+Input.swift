@@ -220,7 +220,7 @@ extension CefMetalHostView {
         keyInput.handlingKeyDown = false
         guard let browser = osrBrowser else { return }
 
-        // Tako patch: Blink does the plain and the Option ones by itself.
+        // Sandtrout patch: Blink does the plain and the Option ones by itself.
         let isShortcut = base.modifiers & UInt32(EVENTFLAG_COMMAND_DOWN.rawValue | EVENTFLAG_CONTROL_DOWN.rawValue) != 0
         if isShortcut, !keyInput.commands.isEmpty, !keyInput.hasMarkedTextFlag, !keyInput.oldHasMarkedText, keyInput.textToBeInserted.isEmpty {
             var e = base

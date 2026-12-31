@@ -1,8 +1,8 @@
 import CCef
 import Foundation
 
-/// Tako patch: what a view and its model ask of a browser. A ``CefBrowser`` does it; one that lives
-/// in another process is told (Tako's cloud browsers).
+/// Sandtrout patch: what a view and its model ask of a browser. A ``CefBrowser`` does it; one that lives
+/// in another process is told (Sandtrout's cloud browsers).
 @MainActor
 public protocol CefBrowserControl: AnyObject {
     // Navigation

@@ -1,0 +1,84 @@
+[
+  {
+    "account" : "default",
+    "agentSessionId" : "c-1",
+    "baseBranch" : "main",
+    "cloud" : true,
+    "cloudBox" : "shop",
+    "createdAt" : "2026-12-23T04:26:40Z",
+    "cwd" : "\/made\/up\/shop",
+    "id" : "00000000-0000-4000-8000-00000000000A",
+    "kind" : "claude",
+    "label" : "api",
+    "labelSource" : "user",
+    "memory" : {
+      "events" : [
+        "x"
+      ],
+      "lastActiveAt" : "2026-12-23T04:26:40Z",
+      "task" : "build"
+    },
+    "options" : {
+
+    },
+    "port" : 3000,
+    "portSlot" : 2,
+    "previousLabels" : [
+      "bravo"
+    ],
+    "race" : "00000000-0000-4000-8000-00000000000B",
+    "resumeAt" : "2026-12-23T04:26:40Z",
+    "worktreeBranch" : "worktree-api",
+    "worktreeName" : "api"
+  },
+  {
+    "agentSessionId" : "t-2",
+    "cloud" : true,
+    "createdAt" : "2026-12-23T04:26:40Z",
+    "cwd" : "\/made\/up\/shop",
+    "delegatedBy" : {
+      "label" : "api",
+      "reported" : true,
+      "session" : "00000000-0000-4000-8000-00000000000A"
+    },
+    "id" : "00000000-0000-4000-8000-00000000000B",
+    "kind" : "codex",
+    "label" : "helper",
+    "labelSource" : "user",
+    "show" : "subagent"
+  },
+  {
+    "createdAt" : "2026-12-23T04:26:40Z",
+    "cwd" : "\/made\/up",
+    "id" : "EE207479-6AF2-41A5-80D1-E9C06FB08840",
+    "kind" : "claude",
+    "label" : "sumi",
+    "labelSource" : "user",
+    "organizer" : true
+  },
+  {
+    "createdAt" : "2026-12-30T19:50:40Z",
+    "cwd" : "\/made\/up",
+    "id" : "BB99FFBB-63A3-457B-BA38-6B456253C1DF",
+    "kind" : "shell",
+    "label" : "sh",
+    "labelSource" : "user"
+  },
+  {
+    "command" : "npm run dev",
+    "createdAt" : "2026-12-30T19:50:40Z",
+    "cwd" : "\/made\/up",
+    "id" : "08B96ECD-CA84-4F4D-A555-FC3A23DAB7DB",
+    "kind" : "server",
+    "label" : "dev",
+    "labelSource" : "user"
+  },
+  {
+    "createdAt" : "2026-12-30T19:50:40Z",
+    "cwd" : "\/made\/up",
+    "id" : "A4A2B1B2-9055-416F-81FC-BC23BA886334",
+    "kind" : "browser",
+    "label" : "web",
+    "labelSource" : "user"
+  }
+]

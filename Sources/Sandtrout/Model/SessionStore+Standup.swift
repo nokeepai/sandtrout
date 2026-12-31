@@ -1,0 +1,182 @@
+import Foundation
+
+/// Standup as rows for the interface: the same facts the Naib `standup` tool reads (state and
+/// for how long, current action, todos, diff, uncommitted files, blockers, cost), structured
+/// instead of written out. The tool's text is unchanged; both read the same session state and
+/// the same git probe.
+struct StandupRow: Identifiable, Equatable {
+    /// The order the popover lists them in: what needs the user first.
+    enum Group: Int, CaseIterable, Comparable {
+        case needsYou, failed, withNaib, working, unknown, done
+
+        var title: String {
+            switch self {
+            case .needsYou: return "Needs you"
+            case .failed: return "Failed"
+            case .withNaib: return "With Naib"
+            case .working: return "Working"
+            case .unknown: return "Can't hear"
+            case .done: return "Done"
+            }
+        }
+
+        static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    let id: UUID
+    let label: String
+    let kind: SessionKind
+    let state: AgentState
+    let asleep: Bool
+    /// When it entered its current state.
+    let since: Date
+    var group: Group
+    var doing: String?
+    var todosDone = 0
+    var todosTotal = 0
+    var currentTodo: String?
+    var diff: DiffStat?
+    var uncommitted: Int?
+    /// Server agents: commits only the server has, and what to know about these numbers (their age).
+    var unpushed: Int?
+    var changesNote: String?
+    var blocker: String?
+    var cost: Double?
+    var crashLooping = false
+    var job: String?
+    var project = ""
+    var team: String?
+    var cloud = false
+    var queued = 0
+    var readyForReview = false
+    var shared = false
+    var unread = false
+    var delegated = false
+    var idle = false
+    /// On the server, and nothing can be heard of it: what `state` says may be over.
+    var silence: Silence?
+
+    var needsFollowUp: Bool {
+        group == .needsYou || group == .failed || queued > 0 || readyForReview || unread
+    }
+
+    func matches(_ query: String) -> Bool {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return true }
+        return ["@" + label, team, project, doing, currentTodo, blocker].compactMap { $0 }
+            .contains { $0.localizedCaseInsensitiveContains(text) }
+    }
+}
+
+extension SessionStore {
+    /// Every agent, ordered needs you, failed, working, done. Within "needs you" the one that has
+    /// waited longest comes first; the rest keep the sidebar's order. `git` is `probeGit`'s
+    /// result; without it the last diff the session reported stands in.
+    func standupRows(git: [UUID: (stat: DiffStat?, dirty: Int?)] = [:], now: Date = Date()) -> [StandupRow] {
+        let agents = orderedSessions.filter { $0.kind.isAgent && !$0.isNaib && !$0.isChromeHelper }
+        let rows = agents.enumerated().map { index, session in (index, standupRow(session, git: git[session.id], now: now)) }
+        return rows.sorted { lhs, rhs in
+            if lhs.1.group != rhs.1.group { return lhs.1.group < rhs.1.group }
+            if lhs.1.group == .needsYou, lhs.1.since != rhs.1.since { return lhs.1.since < rhs.1.since }
+            return lhs.0 < rhs.0
+        }.map(\.1)
+    }
+
+    /// The git probe standup runs, for the agents `standupRows` lists. Off the main thread;
+    /// `completion` runs on it.
+    func probeStandupGit(_ completion: @escaping @MainActor ([UUID: (stat: DiffStat?, dirty: Int?)]) -> Void) {
+        let probes = gitProbes(orderedSessions.filter { !$0.isNaib && !$0.isChromeHelper && !$0.isAsleep })
+        guard !probes.isEmpty else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let git = Self.probeGit(probes)
+            DispatchQueue.main.async { MainActor.assumeIsolated { completion(git) } }
+        }
+    }
+
+    private func standupRow(_ session: TerminalSession, git: (stat: DiffStat?, dirty: Int?)?, now: Date) -> StandupRow {
+        let looping = startupHealth.isCrashLooping(session.id, now: now)
+        let pending = session.pendingWork(now: now)
+        var stateGroup = Self.standupGroup(session.state, asleep: session.isAsleep, crashLooping: looping)
+        if stateGroup == .needsYou && session.waitingOnNaib { stateGroup = .withNaib }
+        var row = StandupRow(id: session.id, label: session.label, kind: session.kind, state: session.state,
+                             asleep: session.isAsleep, since: pending?.since ?? session.stateChangedAt,
+                             group: pending != nil && !looping ? .working : stateGroup)
+        if let silence = session.silence, !looping {
+            row.silence = silence
+            row.group = .unknown
+            row.doing = silence.reason
+        } else if let pending {
+            row.job = pending.label
+            row.doing = pending.detail
+        } else if session.state == .working {
+            row.doing = session.activity ?? session.agentStatus
+        } else if session.state == .idle, !session.facts.reportIsOld {
+            row.doing = Self.ownSummary(session)
+        }
+        row.project = (session.spec.cwd as NSString).lastPathComponent
+        row.team = group(of: session)?.address
+        row.cloud = session.spec.isCloud
+        row.queued = session.queue.count
+        row.readyForReview = session.readyForReview && pending == nil && session.state == .idle
+        row.shared = session.sharesCheckout
+        row.unread = session.unread || (session.finishedUnseen && pending == nil)
+        row.delegated = session.waitingOnNaib
+        row.idle = session.statusWord == "Idle"
+        row.todosDone = session.tasks.done
+        row.todosTotal = session.tasks.total
+        row.currentTodo = session.tasks.current
+        if session.spec.isCloud {
+            Self.addServerWork(session, to: &row, now: now)
+        } else {
+            if let stat = git?.stat ?? session.diffStat, !stat.isEmpty { row.diff = stat }
+            row.uncommitted = git?.dirty
+        }
+        row.cost = session.usage.costUSD
+        row.crashLooping = looping
+        row.blocker = standupBlocker(session, dirty: row.shared || pending != nil ? nil : session.uncommittedNow ?? git?.dirty, crashLooping: looping, now: now)
+        return row
+    }
+
+    private static func addServerWork(_ session: TerminalSession, to row: inout StandupRow, now: Date) {
+        guard let work = session.workOnServer else { return row.changesNote = ServerWork.unread }
+        if let stat = work.facts.stat, !stat.isEmpty { row.diff = stat }
+        row.uncommitted = work.facts.uncommitted
+        row.unpushed = work.facts.unpushed
+        let notes = [work.facts.stat == nil ? work.filesText : nil, work.age(now: now)].compactMap { $0 }
+        row.changesNote = notes.isEmpty ? nil : notes.joined(separator: " · ")
+    }
+
+    nonisolated static func standupGroup(_ state: AgentState, asleep: Bool, crashLooping: Bool) -> StandupRow.Group {
+        if crashLooping { return .failed }
+        switch state {
+        case .needsInput: return .needsYou
+        case .failed: return .failed
+        case .exited(let code): return code == 0 ? .done : .failed
+        case .working, .starting, .running: return asleep ? .done : .working
+        case .idle: return .done
+        }
+    }
+
+    /// The one thing standing between this agent and done, in the user's words: what it asks,
+    /// why it failed, a crash loop, idle work at risk, or files another agent is changing.
+    private func standupBlocker(_ session: TerminalSession, dirty: Int?, crashLooping: Bool, now: Date) -> String? {
+        if crashLooping {
+            return "Crash-looping: exited \(startupHealth.quickExitCount(session.id, now: now))× soon after starting in the last hour"
+        }
+        switch session.state {
+        case .needsInput(let reason):
+            let asked = session.pendingQuestion?.items.first?.question ?? session.pendingRequest ?? reason
+            return asked
+        case .failed(let reason):
+            return reason
+        case .exited(let code) where code != 0:
+            return "Exited with code \(code)"
+        case .idle where (dirty ?? 0) > 0 && now.timeIntervalSince(session.stateChangedAt) >= Self.idleWithWorkAfter:
+            return "Idle with \(dirty ?? 0) uncommitted files"
+        default:
+            break
+        }
+        let overlaps = session.overlaps.keys.compactMap { id in sessions.first { $0.id == id }.map { "@" + $0.label } }.sorted()
+        return overlaps.isEmpty ? nil : "Same files as " + overlaps.joined(separator: ", ")
+    }
+}

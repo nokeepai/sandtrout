@@ -1,9 +1,9 @@
 #!/bin/sh
-# Embeds Chromium (CEF) into the built Tako.app: the framework plus the five helper apps
+# Embeds Chromium (CEF) into the built Sandtrout.app: the framework plus the five helper apps
 # Chromium launches renderers, GPU and utility processes from. Run as an Xcode post-build phase.
 #
 # The CEF distribution (~130 MB download, ~400 MB extracted) is cached once per version in
-# ~/Library/Caches/Tako/cef and copied into each build only when it changed.
+# ~/Library/Caches/Sandtrout/cef and copied into each build only when it changed.
 # Ported from CefSwift's AppBundler/FrameworkLayout (MIT).
 set -eu
 
@@ -12,7 +12,7 @@ CEF_SHA1="2e9df1077c097e450d30f26804b7c4b1820da4e3"
 CEF_NAME="cef_binary_${CEF_VERSION}_macosarm64_minimal"
 FRAMEWORK_NAME="Chromium Embedded Framework"
 
-CACHE="$HOME/Library/Caches/Tako/cef"
+CACHE="$HOME/Library/Caches/Sandtrout/cef"
 DIST="$CACHE/$CEF_NAME"
 SOURCE_FRAMEWORK="$DIST/Release/$FRAMEWORK_NAME.framework"
 
@@ -68,7 +68,7 @@ prepare_distribution
 APP="$TARGET_BUILD_DIR/$WRAPPER_NAME"
 FRAMEWORKS="$APP/Contents/Frameworks"
 APP_NAME="$EXECUTABLE_NAME"
-HELPER_BINARY="$BUILT_PRODUCTS_DIR/TakoHelper"
+HELPER_BINARY="$BUILT_PRODUCTS_DIR/SandtroutHelper"
 IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
 [ -n "$IDENTITY" ] || IDENTITY="-"
 mkdir -p "$FRAMEWORKS"
@@ -97,10 +97,10 @@ done
 
 # The cloud browsers' Chromium: an app without a window or a Dock icon that uses the framework and the
 # helpers above.
-NAME="Tako Browser"
+NAME="Sandtrout Browser"
 BROWSER_APP="$FRAMEWORKS/$NAME.app"
 mkdir -p "$BROWSER_APP/Contents/MacOS"
-cp -f "$BUILT_PRODUCTS_DIR/TakoBrowser" "$BROWSER_APP/Contents/MacOS/$NAME"
+cp -f "$BUILT_PRODUCTS_DIR/SandtroutBrowser" "$BROWSER_APP/Contents/MacOS/$NAME"
 write_helper_plist "$BROWSER_APP/Contents/Info.plist" "$NAME" "$PRODUCT_BUNDLE_IDENTIFIER.browser" \
   "<key>LSBackgroundOnly</key><true/><key>NSPrincipalClass</key><string>NSApplication</string><key>NSHighResolutionCapable</key><true/>"
 codesign --force --timestamp=none --sign "$IDENTITY" "$BROWSER_APP"

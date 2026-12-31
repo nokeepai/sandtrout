@@ -25,7 +25,7 @@ public final class CefProfile {
         case global
         case incognito
         case persistent(name: String)
-        /// Tako patch: in-memory, and held to a CefFence.
+        /// Sandtrout patch: in-memory, and held to a CefFence.
         case fenced(proxyPort: UInt16)
     }
 
@@ -37,7 +37,7 @@ public final class CefProfile {
     /// deinit reads it once to release, by which point no other access races.
     nonisolated(unsafe) private var raw: UnsafeMutablePointer<cef_request_context_t>?
 
-    /// Tako patch: set for `.fenced` alone.
+    /// Sandtrout patch: set for `.fenced` alone.
     private let fence: CefFence?
 
     private init(kind: Kind) {
@@ -70,14 +70,14 @@ public final class CefProfile {
         CefProfile(kind: .persistent(name: name))
     }
 
-    /// Tako patch: a fresh in-memory profile whose pages reach the network only through the SOCKS5
+    /// Sandtrout patch: a fresh in-memory profile whose pages reach the network only through the SOCKS5
     /// proxy on this port of 127.0.0.1, and load no files. Call ``prepare()`` before a browser
     /// uses it.
     public static func fenced(proxyPort: UInt16) -> CefProfile {
         CefProfile(kind: .fenced(proxyPort: proxyPort))
     }
 
-    /// Tako patch: sets a fenced profile's rules up. False when Chromium didn't take them all; the
+    /// Sandtrout patch: sets a fenced profile's rules up. False when Chromium didn't take them all; the
     /// profile then never gets a browser. True at once for other profiles.
     public func prepare() async -> Bool {
         guard let fence else { return true }

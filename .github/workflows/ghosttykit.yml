@@ -23,8 +23,7 @@ permissions:
 jobs:
   ghosttykit:
     name: libghostty
-    # Machines come from repo variables (Namespace runners); GitHub's hosted macOS is the fallback.
-    runs-on: ${{ vars.MACOS_15_RUNNER || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 60
     outputs:
       key: ${{ steps.source.outputs.key }}
@@ -32,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: ${{ inputs.climb-base && '0' || '1' }}
 
       - name: Select the climb baseline
@@ -42,7 +42,7 @@ jobs:
 
       - id: source
         env:
-          KEY: ghosttykit-${{ hashFiles('scripts/build-ghosttykit.sh', 'scripts/ghostty-hidden.patch', 'Resources/tako-defaults.conf', 'Resources/tako-style.conf') }}
+          KEY: ghosttykit-${{ hashFiles('scripts/build-ghosttykit.sh', 'scripts/ghostty-hidden.patch', 'Resources/sandtrout-defaults.conf', 'Resources/sandtrout-style.conf') }}
         run: |
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "key=$KEY" >> "$GITHUB_OUTPUT"

@@ -1,0 +1,12 @@
+{
+  "projects" : {
+    "\/made\/up\/shop" : {
+      "Bash(pnpm test)" : {
+        "always" : true,
+        "approved" : 1,
+        "denied" : 0,
+        "lastAt" : "2026-12-23T04:26:40Z"
+      }
+    }
+  }
+}

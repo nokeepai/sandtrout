@@ -5,9 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # AppKit too: layer radii set by assignment and NSFont sizes.
 pattern='\.system\(size: *[0-9]|cornerRadius: *[0-9]|cornerRadius *= *[0-9]|Color\(red:|srgbRed:|ofSize: *([0-9]|NSFont\.)|\.font\(\.(caption2?|callout|footnote|body|headline|subheadline|title[23]?)\b'
-hits=$(grep -rnE "$pattern" Sources/Tako --include='*.swift' \
-  | grep -v '^Sources/Tako/UI/Design.swift:' \
-  | grep -v '^Sources/Tako/Ghostty/' \
+hits=$(grep -rnE "$pattern" Sources/Sandtrout --include='*.swift' \
+  | grep -v '^Sources/Sandtrout/UI/Design.swift:' \
+  | grep -v '^Sources/Sandtrout/Ghostty/' \
   | grep -v '// design-exempt' || true)
 if [ -n "$hits" ]; then
   echo "Raw design values outside UI/Design.swift (use the tokens):"
@@ -22,7 +22,7 @@ python3 - <<'PY'
 import glob, re, sys
 
 unnamed = []
-for path in sorted(glob.glob("Sources/Tako/**/*.swift", recursive=True)):
+for path in sorted(glob.glob("Sources/Sandtrout/**/*.swift", recursive=True)):
     source = open(path, encoding="utf-8").read()
     for match in re.finditer(r"\blabel:\s*\{", source):
         depth, end = 1, match.end()

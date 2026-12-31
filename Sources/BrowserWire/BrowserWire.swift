@@ -1,22 +1,22 @@
 import CefSwiftUI
 import Foundation
 
-/// What Tako and the cloud browsers' process (Sources/TakoBrowser) say to each other: one JSON line
+/// What Sandtrout and the cloud browsers' process (Sources/SandtroutBrowser) say to each other: one JSON line
 /// each, over the process's stdin and stdout, which nobody else holds an end of. Pictures of the
 /// pages go beside it, over a Mach port (SurfacePort.h).
 enum BrowserWire {
-    /// The first line Tako sends.
+    /// The first line Sandtrout sends.
     struct Start: Codable {
-        /// The name of the port Tako takes pictures on.
+        /// The name of the port Sandtrout takes pictures on.
         var pictures: String
         /// A folder of the process's own, gone when it ends.
         var folder: String
         var devToolsPort: Int
-        /// Tako.app, whose Chromium framework and helpers it uses.
+        /// Sandtrout.app, whose Chromium framework and helpers it uses.
         var app: String
     }
 
-    /// `page` is Tako's number for it.
+    /// `page` is Sandtrout's number for it.
     struct ToBrowser: Codable {
         var page = 0
         var command: Command
@@ -114,7 +114,7 @@ enum BrowserWire {
     /// The part of a page a picture is of.
     enum Part { static let page: UInt32 = 0, dropdown: UInt32 = 1 }
 
-    /// How long a line may be. Tako's are short, but for what the user types or pastes into the
+    /// How long a line may be. Sandtrout's are short, but for what the user types or pastes into the
     /// address bar; the other way a page chooses, so its process cuts what it passes on.
     static let longestLine = 1 << 20
     /// The longest address or title passed on.

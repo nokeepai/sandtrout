@@ -1,0 +1,529 @@
+import Foundation
+
+/// What Sandtrout puts on a cloud box so its agents report to Sandtrout through the bridge (Bridge.swift)
+/// the way local agents do through `ht`: pure functions of the box's bridge port and home folder,
+/// no I/O. The cloud code writes `files` to the box (bootstrap) and starts agents through the
+/// wrappers with HT_SESSION_ID, HT_HOOK_TOKEN and HT_LABEL in their environment.
+///
+/// Linux has no `ht`, so `~/.tako/bin/ht` on the box is a small shell script that does the three
+/// things hooks need (`ht hook <kind> [payload]`, `ht permission <kind>`, `ht statusline`) by
+/// POSTing to the bridge with `curl`. The wrappers and settings then name it exactly where the
+/// Mac's name the real `ht`, and Codex's hook trust hashes are computed the same way.
+struct RemoteAgentConfig: Equatable {
+    /// The bridge's port on the box: the remote side of `ssh -R <port>:127.0.0.1:<Bridge.port>`.
+    let port: UInt16
+    /// The box user's home folder, e.g. "/home/user": hook commands name files by absolute path.
+    let home: String
+
+    /// How the session's id and token reach the MCP config: from the agent's environment
+    /// (default: one file serves every session, and no token is written to disk), or written in.
+    enum Credentials: Equatable {
+        case environment
+        case literal(sessionID: String, token: String)
+    }
+
+    struct File: Equatable {
+        /// Absolute path on the box.
+        let path: String
+        let contents: String
+        let executable: Bool
+    }
+
+    var directory: String { (home as NSString).appendingPathComponent(".tako") }
+    var binDirectory: String { (directory as NSString).appendingPathComponent("bin") }
+    var htPath: String { (binDirectory as NSString).appendingPathComponent("ht") }
+    var mcpURL: String { "http://127.0.0.1:\(port)/mcp" }
+    /// The browser on the user's Mac (Cloud/Browser/), a server of its own as for local agents.
+    var browserURL: String { "http://127.0.0.1:\(port)\(BridgeRouter.browserRoute)" }
+    /// Off: the box's agents aren't offered it.
+    var offersBrowser = CloudBrowsers.isOn
+
+    /// Everything the box needs for Claude Code, Codex and agy.
+    func files(credentials: Credentials = .environment) -> [File] {
+        [
+            File(path: htPath, contents: htShim(), executable: true),
+            File(path: (binDirectory as NSString).appendingPathComponent("claude"), contents: claudeWrapper(), executable: true),
+            File(path: (binDirectory as NSString).appendingPathComponent("codex"), contents: codexWrapper(credentials: credentials), executable: true),
+            File(path: (directory as NSString).appendingPathComponent("claude-settings.json"), contents: claudeSettings(), executable: false),
+            File(path: (directory as NSString).appendingPathComponent("mcp.json"), contents: claudeMCPConfig(credentials: credentials), executable: false),
+            // agy (added by the cloud branch): its wrapper, its hooks plugin, and the server entry
+            // the bootstrap merges into agy's global MCP config.
+            File(path: (binDirectory as NSString).appendingPathComponent("agy"), contents: agyWrapper(), executable: true),
+            File(path: (agyPluginDirectory as NSString).appendingPathComponent("plugin.json"),
+                 contents: AgentIntegration.json(["name": OutsideNames.mcpServerOnBox]), executable: false),
+            File(path: (agyPluginDirectory as NSString).appendingPathComponent("hooks.json"), contents: AgyAdapter.hooks(ht: htPath, plugin: OutsideNames.mcpServerOnBox), executable: false),
+            File(path: agyMCPPath, contents: agyMCPConfig(), executable: false),
+            File(path: offlinePath, contents: OfflineTools.contents(offersBrowser: offersBrowser), executable: false),
+        ]
+    }
+
+    // MARK: - ht on the box
+
+    /// `ht hook|permission|statusline|flush` over the bridge. Like the real one it never fails the
+    /// agent: no session, Sandtrout unreachable, or a refusal all exit 0 with nothing printed (for a
+    /// permission request that leaves the CLI's own prompt in charge).
+    ///
+    /// Hooks are written down first, on disk, and sent in order: one that finds no tunnel (the Mac
+    /// sleeps, the network changed, the box started again) waits there, and Sandtrout's poll sends it once
+    /// it is back, so a turn that ended meanwhile is known to have ended. Only what tools did is ever
+    /// given up, and Sandtrout is told how many of those (`X-HT-Dropped`). An older shim kept its events in
+    /// RAM: they are sent first. Approvals are asked live or not at all:
+    /// an old question answered late would allow something nobody is looking at.
+    ///
+    /// The token never becomes a program argument, which every process on the box can read:
+    /// curl takes it from a config file only this user can open, in RAM.
+    func htShim() -> String {
+        #"""
+        #!/bin/sh
+        # Generated by Sandtrout: `ht` on a cloud box. Sends agent hooks to Sandtrout on the user's Mac
+        # through the bridge (an SSH reverse tunnel to 127.0.0.1:$TAKO_BRIDGE_PORT).
+        PORT="${TAKO_BRIDGE_PORT:-\#(port)}"
+        ram="${TAKO_SHM_DIR:-/dev/shm}/tako-hooks"
+        disk="${HOME:-\#(home)}/.tako/hooks"
+        waiting() { ls "$1" 2>/dev/null | grep -c '^[0-9]'; }
+        # The names of those of the events "$@" that say what a tool did. In a prompt or a reply the
+        # quotes are escaped, so this finds the field itself only.
+        of_tools() { grep -lE '"hook(_event_name|EventName)" *: *"(Pre|Post)ToolUse"' "$@" 2>/dev/null; }
+        # Counts $1 more events of session $id as dropped. The caller holds the lock on `numbering`.
+        tally() {
+          total=$(($(cat dropped 2>/dev/null || echo 0) + $1))
+          if [ "$total" -gt 0 ]; then echo "$total" > dropped; else rm -f dropped; fi
+        }
+        count_dropped() ( cd "$disk/$id" 2>/dev/null || exit; exec 9>numbering; flock -w 5 9; tally "$1" )
+        # An older Sandtrout was back for a while and counted on in $1. It sent what came then and never
+        # looked on the disk, so what waits there from before is no news any more. The caller holds
+        # the lock on `numbering`. A hook writes `own` before `last` and this reads them the other way
+        # round, so that a hook in between never looks like an older Sandtrout, also without the lock.
+        note_overtaken() {
+          last=$(cat "$1/last" 2>/dev/null || echo 0); own=$(cat "$1/own" 2>/dev/null || echo 0)
+          [ "${own:-0}" -gt 0 ] && [ "${last:-0}" -gt "$own" ] || return 0
+          echo "$own" > "$1/overtaken"
+          echo "$last" > "$1/own"
+        }
+        # A tool's event that arrived only in part three times: the ones behind it matter more.
+        given_up() {
+          [ -n "$(of_tools "$1")" ] || return 1
+          set -- "$1" $(cat tries 2>/dev/null)
+          [ "$2" = "$1" ] || set -- "$1" "$1" 0
+          echo "$1 $(($3 + 1))" > tries
+          [ "$3" -ge 2 ] || return 1
+          rm -f "$1" tries
+          count_dropped 1
+        }
+        # Sends the events in this folder, oldest first, and fails at the first one the Mac can't take
+        # now. $1: how many wait elsewhere behind these.
+        send_all() {
+          while f=$(ls | grep '^[0-9]' | head -n 1); [ -n "$f" ]; do
+            # The agent went on after asking: the question is settled, and showing it now would
+            # mark an agent as waiting that isn't.
+            if [ $(($(waiting .) + $1)) -gt 1 ] && grep -q '"notification_type" *: *"permission_prompt"' "$f"; then rm -f "$f"; continue; fi
+            size=$(wc -c 2>/dev/null < "$f") || continue
+            lost=$(cat "$disk/$id/dropped" 2>/dev/null || echo 0)
+            # A large one gets the time a slow link needs, as Sandtrout gives it (HookServer).
+            code=$(curl -s -m $((10 + size / 8000)) -o /dev/null -w '%{http_code}' -K "$auth" -H 'Content-Type: application/json' \
+              -H 'Expect:' -H "X-HT-Dropped: $lost" --data-binary "@$f" "http://127.0.0.1:$PORT/hook/${f#*.}" 2>/dev/null)
+            # No answer to a small one says that the link is gone, not that the event is too much for it.
+            [ $? -eq 28 ] && [ "$size" -gt 64000 ] && code=408
+            case "$code" in
+              2??) rm -f "$f"; [ "$lost" -eq 0 ] || count_dropped "-$lost" ;;
+              400|404|413) rm -f "$f" ;;
+              408|5??) given_up "$f" || return 1 ;;
+              *) return 1 ;;
+            esac
+          done
+        }
+        # Sends what waits of session $1. One sender at a time; the next one waits $2 seconds, so
+        # nothing is left behind.
+        flush() (
+          id=$1
+          cd "$ram/$id" 2>/dev/null && [ -f auth ] || exit 0
+          auth="$PWD/auth"
+          exec 8>sending
+          flock -w "$2" 8 || exit 0
+          # Without that file nothing was ever numbered on the disk, so nothing there can be overtaken.
+          ( [ -f "$disk/$id/numbering" ] && exec 9>"$disk/$id/numbering" && flock -w 5 9 && note_overtaken "$PWD" ) 2>/dev/null
+          over=$(cat overtaken 2>/dev/null || echo 0)
+          if [ "$over" -gt 0 ]; then
+            old=$(cd "$disk/$id" 2>/dev/null && ls | awk -v over="$over" '/^[0-9]/ { n = $0; sub(/[.].*/, "", n); if (n + 0 <= over + 0) print }')
+            [ -z "$old" ] || (cd "$disk/$id" && rm -f $old && count_dropped "$(echo "$old" | wc -l)")
+            rm -f overtaken
+          fi
+          # Those in RAM are from an older version of this file, or from a time the disk was full.
+          # Back on disk they take their place between the others: all are numbered from one counter.
+          for f in $(ls | grep '^[0-9]'); do
+            cp "$f" "$disk/$id/back" 2>/dev/null && mv -f "$disk/$id/back" "$disk/$id/$f" || { rm -f "$disk/$id/back"; break; }
+            rm -f "$f"
+          done
+          # Still full: what the disk holds is older.
+          ( cd "$disk/$id" 2>/dev/null || exit 0; send_all "$(waiting "$ram/$id")" ) && send_all 0
+        )
+        if [ "$1" = flush ]; then
+          for q in "$ram"/*/; do q=${q%/}; flush "${q##*/}" 1; done
+          # Of agents that are gone: none of theirs can be sent without a sign-in.
+          for q in "$disk"/*/; do
+            q=${q%/}
+            [ -f "$ram/${q##*/}/auth" ] || [ -z "$(find "$q" -prune -mtime +14 2>/dev/null)" ] || rm -rf "$q"
+          done
+          exit 0
+        fi
+        in_tako=
+        if [ -n "$HT_SESSION_ID" ] && [ -n "$HT_HOOK_TOKEN" ]; then
+          case "$HT_SESSION_ID$HT_HOOK_TOKEN" in *[!A-Za-z0-9._=-]*) ;; *) in_tako=1 ;; esac
+        fi
+        q="$ram/$HT_SESSION_ID"
+        sign_in() (
+          umask 077
+          mkdir -p "$q" || exit 1
+          printf 'header = "X-HT-Session: %s"\nheader = "Authorization: Bearer %s"\n' "$HT_SESSION_ID" "$HT_HOOK_TOKEN" > "$q/auth.$$" \
+            && mv -f "$q/auth.$$" "$q/auth"
+        )
+        # A tool's output can be megabytes, and Sandtrout reads only how a command's ends (a test run's
+        # result): SessionStore.testSummary.
+        shorten() {
+          [ "$(wc -c < "$1")" -gt 32000 ] && grep -qE '"hook(_event_name|EventName)" *: *"PostToolUse' "$1" && command -v python3 >/dev/null 2>&1 || return 0
+          if python3 -I -c '
+        import json, sys
+        def tail(value):
+            if isinstance(value, dict):
+                return {k: tail(v) for k, v in value.items() if not isinstance(v, (dict, list))}
+            return value[-16000:] if isinstance(value, str) else value
+        event = json.load(open(sys.argv[1], encoding="utf-8"))
+        if event.get("tool_name", "Bash") != "Bash":
+            event.pop("tool_response", None)
+        for key in ("tool_response", "result", "error"):
+            if key in event:
+                event[key] = None if isinstance(event[key], list) else tail(event[key])
+        json.dump(event, sys.stdout)
+        ' "$1" > "$1.short" 2>/dev/null; then mv -f "$1.short" "$1"; else rm -f "$1.short"; fi
+        }
+        # A Mac away for days: more than 200 are too many to catch up on. What tools did goes first,
+        # and nothing else ever does: a prompt or the end of a turn says how things stand.
+        trim() {
+          extra=$(($(waiting .) - 200))
+          [ "$extra" -gt 0 ] || return 0
+          old=$(of_tools [0-9]* | head -n "$extra")
+          [ -n "$old" ] || return 0
+          rm -f $old
+          tally "$(echo "$old" | wc -l)"
+        }
+        # Writes the event on stdin down under the next number, then sends in the background.
+        hook() {
+          [ -n "$in_tako" ] && sign_in || { cat >/dev/null; return; }
+          (
+            umask 077
+            # In memory first: a full disk takes part of an event, or an empty file, without a word.
+            cat > "$q/new.$$" || exit
+            if { mkdir -p "$disk/$HT_SESSION_ID" && chmod 700 "$disk" && cp "$q/new.$$" "$disk/$HT_SESSION_ID/new.$$"; } 2>/dev/null; then
+              rm -f "$q/new.$$"
+              cd "$disk/$HT_SESSION_ID" || exit
+            else
+              rm -f "$disk/$HT_SESSION_ID/new.$$" 2>/dev/null
+              cd "$q" || exit
+            fi
+            shorten "new.$$"
+            exec 9>numbering
+            flock -w 5 9 && note_overtaken "$q"
+            # By the files too: a box that lost its power can come back with an empty `last`.
+            n=$({ cat last "$q/last"; ls | grep '^[0-9]'; } 2>/dev/null | awk '{ sub(/[.].*/, ""); if ($0 + 0 > n) n = $0 + 0 } END { print n + 1 }')
+            echo "$n" > last
+            echo "$n" > "$q/own"
+            # Where an older Sandtrout looks for a sign of the first hook.
+            echo "$n" > "$q/last"
+            mv -f "new.$$" "$(printf '%09d' "$n").$1"
+            trim
+          )
+          # The CLI waits until nobody holds its pipe any more. Written behind the call, the shell keeps
+          # a copy of it for as long as the sending takes: ten seconds, when the port is a dead tunnel's.
+          ( exec </dev/null >/dev/null 2>&1; flush "$HT_SESSION_ID" 15 ) &
+        }
+        # agy reads a reply from every hook, in Sandtrout or not.
+        if [ "$1" = hook ] && [ "$2" = agy ]; then
+          hook agy
+          printf '{}\n'
+          exit 0
+        fi
+        # `ht agy-launch <plugin folder> [agy arguments]`, as on the Mac (AgyLaunch): Sandtrout's keys
+        # merged into the user's --settings (agy keeps only the last such flag).
+        if [ "$1" = agy-launch ]; then
+          shift
+          if command -v python3 >/dev/null 2>&1; then
+            exec python3 -c '
+        import json, os, sys
+        d, a = sys.argv[1], sys.argv[2:]
+        vals, rest, i = [], [], 0
+        while i < len(a):
+            x = a[i]
+            if x == "--":
+                rest += a[i:]
+                break
+            n = x.lstrip("-")
+            k = len(x) - len(n)
+            if 1 <= k <= 2 and n == "settings":
+                if i + 1 >= len(a):
+                    sys.exit("agy: --settings needs a value")
+                vals.append(a[i + 1])
+                i += 2
+                continue
+            if 1 <= k <= 2 and n.startswith("settings="):
+                vals.append(n[9:])
+            else:
+                rest.append(x)
+            i += 1
+        s = {}
+        for v in vals:
+            t = v.strip()
+            try:
+                s.update(json.loads(t) if t.startswith("{") else json.load(open(os.path.expanduser(v))))
+            except Exception:
+                sys.exit("agy: --settings %s is neither a JSON object nor a readable JSON file" % v)
+        s["notifications"] = True
+        s.setdefault("queuedMessages", "send-immediately")
+        trust = os.environ.get("HT_AGY_TRUST")
+        if trust:
+            try:
+                saved = json.load(open(os.path.expanduser("~/.gemini/antigravity-cli/settings.json"))).get("trustedWorkspaces", [])
+            except Exception:
+                saved = []
+            seen = []
+            for w in saved + s.get("trustedWorkspaces", []) + [trust]:
+                if w not in seen:
+                    seen.append(w)
+            s["trustedWorkspaces"] = seen
+        os.execvp("agy", ["agy", "--add-dir", d, "--settings", json.dumps(s, sort_keys=True, separators=(",", ":"))] + rest)
+        ' "$@"
+          fi
+          dir="$1"; shift
+          exec agy --add-dir "$dir" --settings '{"notifications":true,"queuedMessages":"send-immediately"}' "$@"
+        fi
+        [ -n "$in_tako" ] && sign_in || exit 0
+        post() {
+          curl -fs -m "$2" -K "$q/auth" -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:$PORT$1" 2>/dev/null
+        }
+        # The answer to the MCP request on stdin when the bridge gave none, from what the setup wrote
+        # down: a CLI asks for the tools once, and without an answer goes without them for good.
+        # $1: the server, $2: how curl ended. Notifications get none.
+        offline() {
+          command -v python3 >/dev/null 2>&1 || return 0
+          python3 -I -c '
+        import json, sys
+        path, server, code = sys.argv[1:]
+        try:
+            asked = json.load(sys.stdin.buffer)
+        except ValueError:
+            sys.exit()
+        if not isinstance(asked, dict) or asked.get("id") is None or "method" not in asked:
+            sys.exit()
+        try:
+            known = json.load(open(path, encoding="utf-8")).get(server, {})
+        except (OSError, ValueError):
+            known = {}
+        method, params = asked["method"], asked.get("params")
+        reply = {"jsonrpc": "2.0", "id": asked["id"]}
+        if method == "initialize" and "initialize" in known:
+            reply["result"] = known["initialize"]
+            version = params.get("protocolVersion") if isinstance(params, dict) else None
+            if isinstance(version, str):
+                reply["result"]["protocolVersion"] = version
+        elif method == "tools/list" and "tools" in known:
+            reply["result"] = {"tools": known["tools"]}
+        elif method == "ping":
+            reply["result"] = {}
+        else:
+            if code == "22":
+                text = "Sandtrout on the Mac did not take this call. Try again in a minute."
+            elif code == "7":
+                text = "The link to the Mac is down, so nothing was done. Try again in a minute."
+            else:
+                text = "The link to the Mac is down and no answer came. Check whether this was done, then try again in a minute."
+            reply["error"] = {"code": -32000, "message": text}
+        print(json.dumps(reply, separators=(",", ":")))
+        ' \#(shellQuote(offlinePath)) "$1" "$2"
+        }
+        case "$1" in
+          hook)
+            case "$2" in ''|*[!a-z-]*) exit 0 ;; esac
+            if [ $# -gt 2 ]; then printf '%s' "$3" | hook "$2"; else hook "$2"; fi ;;
+          mcp)
+            # stdio MCP for agy, whose servers come from one global file: each line is POSTed to
+            # the bridge's /mcp (`ht mcp browser`: /browser) and its answer printed (notifications
+            # get none). One call at a time. Without the bridge it answers itself (`offline`).
+            route=/mcp; server=\#(OutsideNames.mcpServerOnBox)
+            [ "$2" = browser ] && { route=/browser; server=browser; }
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              # A CLI doesn't wait long for these, and a tunnel to a Mac that sleeps gives no answer.
+              case "$line" in *'"method":"initialize"'*|*'"method": "initialize"'*|*'"method":"tools/list"'*|*'"method": "tools/list"'*) most=8 ;; *) most=1800 ;; esac
+              out=$(printf '%s' "$line" | post "$route" "$most"); code=$?
+              if [ -n "$out" ]; then printf '%s\n' "$out"; elif [ "$code" -ne 0 ]; then printf '%s' "$line" | offline "$server" "$code"; fi
+            done ;;
+          permission)
+            # A dead tunnel can hold the port and never answer. Then the CLI asks in its own window.
+            curl -s -m 5 -o /dev/null -K "$q/auth" "http://127.0.0.1:$PORT/" 2>/dev/null || exit 0
+            # What led to the question arrives before it.
+            flush "$HT_SESSION_ID" 3 </dev/null >/dev/null 2>&1
+            post "/permission/${2:-claude}" 600 ;;
+          statusline) post /statusline 2 >/dev/null ;;
+        esac
+        exit 0
+        """#
+    }
+
+    // MARK: - Claude Code
+
+    /// `--mcp-config` for Sandtrout's tools over HTTP. The timeout is Codex's (below): Claude gives up on a
+    /// silent HTTP call after five minutes, and wait_for and ask_chrome can take longer.
+    ///
+    /// Not through `ht mcp`, though a Claude that starts without the link gets no tools from HTTP: the
+    /// shim makes one call at a time, so one wait_for would hold up all others, and it would have to pass on the
+    /// channel's stream (GET /mcp). Sandtrout counts a message as delivered once it is written to that
+    /// stream and types it otherwise; one lost inside a relay on the box would be neither.
+    func claudeMCPConfig(credentials: Credentials = .environment) -> String {
+        var servers = [OutsideNames.mcpServerOnBox: ["type": "http", "url": mcpURL, "headers": headers(credentials),
+                                 "timeout": 1_600_000] as [String: Any]]
+        if offersBrowser { servers["browser"] = ["type": "http", "url": browserURL, "headers": headers(credentials), "timeout": 240_000] }
+        return AgentIntegration.json(["mcpServers": servers])
+    }
+
+    /// `--settings`: the same hooks as on the Mac (ClaudeAdapter.settings), sent to the bridge.
+    /// All go through the `ht` shim, which keeps the ones that find no tunnel; Claude's own HTTP
+    /// hooks would lose them.
+    func claudeSettings() -> String {
+        let command: [String: Any] = ["type": "command", "command": "\(shellQuote(htPath)) hook claude", "timeout": 5]
+        var hooks: [String: Any] = Dictionary(uniqueKeysWithValues: Self.claudeHookEvents.map { ($0, [["hooks": [command]]]) })
+        let permission: [String: Any] = ["type": "command", "command": "\(shellQuote(htPath)) permission claude", "timeout": 600]
+        hooks["PermissionRequest"] = [["matcher": "*", "hooks": [permission]]]
+        let allow = ["list_terminals", "read_terminal", "rename_terminal", "set_status"].map { "mcp__\(OutsideNames.mcpServerOnBox)__" + $0 }
+            + (offersBrowser ? ClaudeAdapter.browserReadOnlyTools.map { "mcp__browser__" + $0 } : [])
+        let statusLine: [String: Any] = ["type": "command", "command": "\(shellQuote(htPath)) statusline", "padding": 0]
+        return AgentIntegration.json(["hooks": hooks, "permissions": ["allow": allow], "statusLine": statusLine])
+    }
+
+    /// Claude's hook events Sandtrout follows, as ClaudeAdapter.settings lists them (a test keeps
+    /// the two the same).
+    static let claudeHookEvents = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+                                   "Notification", "Stop", "StopFailure", "SessionEnd", "TaskCreated", "TaskCompleted",
+                                   "SubagentStart", "SubagentStop"]
+
+    /// --no-chrome, as on the Mac: signed in with the user's account, Claude in Chrome could reach their
+    /// own Chrome from a box through Anthropic's relay.
+    func claudeWrapper() -> String {
+        let headers = headers(.environment).sorted { $0.key < $1.key }.map { "--header " + shellQuote("\($0.key): \($0.value)") }.joined(separator: " ")
+        return """
+        #!/bin/sh
+        # Generated by Sandtrout. Runs the real Claude Code on this box with Sandtrout's hooks and MCP
+        # reaching Sandtrout through the bridge.
+        \(pathPrelude)
+        # Signing in takes none of what an agent runs with.
+        [ "$1" = "auth" ] && exec claude "$@"
+        CHANNEL=""
+        if [ "$HT_CHANNELS" = "1" ]; then
+          CHANNEL="--dangerously-load-development-channels server:\(OutsideNames.mcpServerOnBox)"
+          # A channel works with the server below, but Claude says there is no such server when its own
+          # config doesn't name it too. The variables stay names: no token is written down.
+          grep -qF \(shellQuote("\"\(mcpURL)\"")) "${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json" 2>/dev/null || {
+            claude mcp remove --scope user \(OutsideNames.mcpServerOnBox)
+            claude mcp add --scope user --transport http \(OutsideNames.mcpServerOnBox) \(shellQuote(mcpURL)) \(headers)
+          } </dev/null >/dev/null 2>&1
+        fi
+        exec claude --settings \(shellQuote((directory as NSString).appendingPathComponent("claude-settings.json"))) \
+          --mcp-config=\(shellQuote((directory as NSString).appendingPathComponent("mcp.json"))) --no-chrome $CHANNEL "$@"
+        """
+    }
+
+    // MARK: - Codex
+
+    /// `-c` overrides for Sandtrout's tools over HTTP (Codex's streamable HTTP MCP client).
+    func codexMCPOverrides(credentials: Credentials = .environment) -> [String] {
+        // A browser call ends well within its limit (CloudBrowserTools.callSeconds, and the first
+        // one's start); Sandtrout's own tools may wait for another agent.
+        let servers = [(OutsideNames.mcpServerOnBox, mcpURL, 1600)] + (offersBrowser ? [("browser", browserURL, 240)] : [])
+        let keys = servers.flatMap { name, url, seconds -> [String] in
+            let server = "mcp_servers.\(name)"
+            var keys = ["\(server).url=\(LazyMCP.tomlString(url))"]
+            switch credentials {
+            case .environment:
+                keys += ["\(server).bearer_token_env_var=\"HT_HOOK_TOKEN\"",
+                         "\(server).env_http_headers={\"X-HT-Session\"=\"HT_SESSION_ID\"}"]
+            case .literal(let session, let token):
+                keys += ["\(server).http_headers={\"X-HT-Session\"=\(LazyMCP.tomlString(session)),"
+                    + "\"Authorization\"=\(LazyMCP.tomlString("Bearer " + token))}"]
+            }
+            return keys + ["\(server).tool_timeout_sec=\(seconds)"]
+        }
+        return keys.flatMap { ["-c", $0] }
+    }
+
+    /// Codex with the same hooks (and trust hashes) as on the Mac, notify, and Sandtrout's MCP. No
+    /// app-server: Sandtrout follows Codex's app-server only on the Mac; here approvals come through
+    /// the PermissionRequest hook.
+    func codexWrapper(credentials: Credentials = .environment) -> String {
+        // The config that came along may say "keyring", which a box doesn't have.
+        let overrides = CodexAdapter.hookOverrides(ht: htPath)
+            + ["-c", "cli_auth_credentials_store=\"file\""]
+            + ["-c", "notify=[\(LazyMCP.tomlString(htPath)),\"hook\",\"codex-notify\"]"]
+            + codexMCPOverrides(credentials: credentials)
+            + ["-c", "tui.notification_method=\"osc9\"", "-c", "tui.notification_condition=\"always\""]
+        let lines = stride(from: 0, to: overrides.count, by: 2)
+            .map { "  \(overrides[$0]) \(shellQuote(overrides[$0 + 1])) \\" }.joined(separator: "\n")
+        return """
+        #!/bin/sh
+        # Generated by Sandtrout. Runs the real Codex on this box with Sandtrout's hooks, notify and MCP
+        # reaching Sandtrout through the bridge.
+        \(pathPrelude)
+        exec codex --no-daemon \\
+        \(lines)
+          "$@"
+        """
+    }
+
+    // MARK: - agy
+
+    /// The folder the agy wrapper passes with `--add-dir`; agy finds Sandtrout's plugin under it.
+    var agyAddDirectory: String { (directory as NSString).appendingPathComponent("agy") }
+    var agyPluginDirectory: String { (agyAddDirectory as NSString).appendingPathComponent(".agents/plugins/\(OutsideNames.mcpServerOnBox)") }
+    /// Sandtrout's entry for agy's global MCP config (~/.gemini/config/mcp_config.json), which the
+    /// bootstrap merges in: `ht mcp` here is the shim's stdio-to-bridge loop.
+    var agyMCPPath: String { (directory as NSString).appendingPathComponent("agy-mcp.json") }
+
+    /// What `ht mcp` answers while the link is down.
+    var offlinePath: String { (directory as NSString).appendingPathComponent("mcp-offline.json") }
+
+    func agyMCPConfig() -> String {
+        var servers = [OutsideNames.mcpServerOnBox: ["command": htPath, "args": ["mcp"]] as [String: Any]]
+        if offersBrowser { servers["browser"] = ["command": htPath, "args": ["mcp", "browser"]] }
+        return AgentIntegration.json(["mcpServers": servers])
+    }
+
+    /// The Mac's agy wrapper (AgyAdapter.wrapperScript) with the box's paths: inside a Sandtrout
+    /// session, the shim's `agy-launch` runs agy with Sandtrout's hooks plugin attached and its
+    /// notifications merged into the user's --settings.
+    func agyWrapper() -> String {
+        """
+        #!/bin/sh
+        # Generated by Sandtrout. Runs the real agy on this box with Sandtrout's hooks plugin attached;
+        # its hooks reach Sandtrout through the bridge.
+        \(pathPrelude)
+        [ -n "$HT_SESSION_ID" ] || exec agy "$@"
+        exec \(shellQuote(htPath)) agy-launch \(shellQuote(agyAddDirectory)) "$@"
+        """
+    }
+
+    // MARK: - Shared
+
+    /// Takes this folder's bin off PATH, so the wrapper runs the real CLI, not itself.
+    private var pathPrelude: String {
+        """
+        PATH=$(printf '%s' "$PATH" | tr ':' '\\n' | grep -vx \(shellQuote(binDirectory)) | paste -sd: -)
+        export PATH
+        """
+    }
+
+    private func headers(_ credentials: Credentials) -> [String: String] {
+        switch credentials {
+        case .environment:
+            return ["X-HT-Session": "${HT_SESSION_ID}", "Authorization": "Bearer ${HT_HOOK_TOKEN}"]
+        case .literal(let session, let token):
+            return ["X-HT-Session": session, "Authorization": "Bearer " + token]
+        }
+    }
+}

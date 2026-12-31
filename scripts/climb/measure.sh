@@ -1,17 +1,17 @@
 #!/bin/bash
-# Measures how fast and how light a Tako build is: launch, idle and busy CPU, memory, latency,
+# Measures how fast and how light a Sandtrout build is: launch, idle and busy CPU, memory, latency,
 # main-thread stalls, bundle size, and what its MCP servers cost an agent. Writes metrics.json.
 #
-#   scripts/climb/measure.sh -o outdir [-n launches] [-r rounds] [-i idle seconds] [-q] [-l] [-p seconds] Tako.app [other/Tako.app]
+#   scripts/climb/measure.sh -o outdir [-n launches] [-r rounds] [-i idle seconds] [-q] [-l] [-p seconds] Sandtrout.app [other/Sandtrout.app]
 #
 # With two apps they are measured in alternation on the same machine, as "base" and "head"
 # (outdir/base/metrics.json, outdir/head/metrics.json); scripts/climb/compare.py reads both. With
 # one, it is "app". About 40 minutes for two apps. -q: one short round, to try the harness itself.
 # -l: also measure idle CPU over two minutes after launch.
-# -p: also profile Tako (/usr/bin/sample) that long after each busy window, into outdir/*.sample.txt.
+# -p: also profile Sandtrout (/usr/bin/sample) that long after each busy window, into outdir/*.sample.txt.
 #
 # Each instance has its own data folder and a stand-in `claude`, so nothing is billed. The build
-# shares its preferences with the installed Tako and opens in front, and other work on the machine
+# shares its preferences with the installed Sandtrout and opens in front, and other work on the machine
 # would drown the numbers, so it runs on CI only (.github/workflows/climb.yml) unless
 # CLIMB_LOCAL=1.
 set -euo pipefail
@@ -36,7 +36,7 @@ if [ "${CI:-}" != true ] && [ "${CLIMB_LOCAL:-}" != 1 ]; then
   echo "measure.sh runs on CI; see its first lines (CLIMB_LOCAL=1 to run it here anyway)" >&2
   exit 2
 fi
-for app in "$@"; do [ -x "$app/Contents/MacOS/Tako" ] || { echo "no app at $app" >&2; exit 2; }; done
+for app in "$@"; do [ -x "$app/Contents/MacOS/Sandtrout" ] || { echo "no app at $app" >&2; exit 2; }; done
 if [ $# = 2 ]; then APPS=("base=$1" "head=$2"); else APPS=("app=$1"); fi
 
 mkdir -p "$OUT"

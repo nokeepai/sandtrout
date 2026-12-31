@@ -1,7 +1,7 @@
-diff --git a/Sources/Tako/App/AppDelegate.swift b/Sources/Tako/App/AppDelegate.swift
+diff --git a/Sources/Sandtrout/App/AppDelegate.swift b/Sources/Sandtrout/App/AppDelegate.swift
 index 789a366..67ab392 100644
---- a/Sources/Tako/App/AppDelegate.swift
-+++ b/Sources/Tako/App/AppDelegate.swift
+--- a/Sources/Sandtrout/App/AppDelegate.swift
++++ b/Sources/Sandtrout/App/AppDelegate.swift
 @@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
          let controller = MainWindowController(store: store)
          windowController = controller
@@ -32,12 +32,12 @@ index 789a366..67ab392 100644
              controlServer = server
 +            LaunchTiming.socketListening()
          } catch {
-             NSLog("tako: control socket failed: %@", String(describing: error))
+             NSLog("sandtrout: control socket failed: %@", String(describing: error))
          }
-diff --git a/Sources/Tako/App/main.swift b/Sources/Tako/App/main.swift
+diff --git a/Sources/Sandtrout/App/main.swift b/Sources/Sandtrout/App/main.swift
 index 961f074..4c0a200 100644
---- a/Sources/Tako/App/main.swift
-+++ b/Sources/Tako/App/main.swift
+--- a/Sources/Sandtrout/App/main.swift
++++ b/Sources/Sandtrout/App/main.swift
 @@ -15,6 +15,7 @@ private func scrubInheritedSessionEnvironment() {
      }
  }
@@ -53,11 +53,11 @@ index 961f074..4c0a200 100644
 +    MainThreadProbe.installIfAsked()
      withExtendedLifetime(delegate) { app.run() }
  }
-diff --git a/Sources/Tako/Status/LaunchTiming.swift b/Sources/Tako/Status/LaunchTiming.swift
+diff --git a/Sources/Sandtrout/Status/LaunchTiming.swift b/Sources/Sandtrout/Status/LaunchTiming.swift
 new file mode 100644
 index 0000000..21e5c41
 --- /dev/null
-+++ b/Sources/Tako/Status/LaunchTiming.swift
++++ b/Sources/Sandtrout/Status/LaunchTiming.swift
 @@ -0,0 +1,165 @@
 +import AppKit
 +
@@ -158,13 +158,13 @@ index 0000000..21e5c41
 +    return info
 +}
 +
-+/// Watches the restored terminals come up. Each is a child of Tako with a terminal of its own
++/// Watches the restored terminals come up. Each is a child of Sandtrout with a terminal of its own
 +/// (`login`), whose child is the shell; a command the shell runs takes the terminal's foreground
 +/// process group. Polls a handful of processes every 20 ms, only until all are up.
 +private final class RestoredTerminalWatch: @unchecked Sendable {
 +    typealias Step = @Sendable (LaunchTiming.Mark, TimeInterval) -> Void
 +
-+    private let queue = DispatchQueue(label: "dev.tako.launch-timing", qos: .userInitiated)
++    private let queue = DispatchQueue(label: "dev.sandtrout.launch-timing", qos: .userInitiated)
 +    private let terminals: Int
 +    private let commands: Int
 +    private let deadline: Date
@@ -224,11 +224,11 @@ index 0000000..21e5c41
 +        return count > 0 ? Array(pids.prefix(min(Int(count), pids.count))) : []
 +    }
 +}
-diff --git a/Sources/Tako/Status/MainThreadProbe.swift b/Sources/Tako/Status/MainThreadProbe.swift
+diff --git a/Sources/Sandtrout/Status/MainThreadProbe.swift b/Sources/Sandtrout/Status/MainThreadProbe.swift
 new file mode 100644
 index 0000000..7ecfd3c
 --- /dev/null
-+++ b/Sources/Tako/Status/MainThreadProbe.swift
++++ b/Sources/Sandtrout/Status/MainThreadProbe.swift
 @@ -0,0 +1,44 @@
 +import Foundation
 +

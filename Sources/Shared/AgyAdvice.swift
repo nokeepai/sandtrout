@@ -1,6 +1,6 @@
 import Foundation
 
-/// Gets Tako's heads-up ("this file is claimed") to agy. agy's PreToolUse output has no field the
+/// Gets Sandtrout's heads-up ("this file is claimed") to agy. agy's PreToolUse output has no field the
 /// model reads, and an unknown one voids the whole reply; PreInvocation, which runs before the
 /// next model call, takes `injectSteps` (agy 1.6.1's own hook reference). So `ht hook agy` keeps
 /// the advice from the edit in a small file, and the next model call's hook hands it over: right
@@ -9,7 +9,7 @@ struct AgyAdvice {
     let file: URL
 
     init(session: String, folder: URL = FileManager.default.temporaryDirectory) {
-        file = folder.appendingPathComponent("tako-agy-advice-\(session.filter { $0.isLetter || $0.isNumber || $0 == "-" })")
+        file = folder.appendingPathComponent("sandtrout-agy-advice-\(session.filter { $0.isLetter || $0.isNumber || $0 == "-" })")
     }
 
     /// Keeps the text of a PreToolUse reply (`EditHook.reply`'s JSON) for the next model call.
