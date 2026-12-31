@@ -30,7 +30,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/sandtrout-launch.mp4"><img src="docs/media/sandtrout-launch-poster.jpg" alt="Watch the Sandtrout film" width="80%"></a>
+  <a href="docs/media/sandtrout-launch.mp4"><img src="docs/media/sandtrout-launch-poster.jpg" alt="Watch the Sandtrout film: 72 seconds, with sound" width="80%"></a>
   <br><sub><a href="docs/media/sandtrout-launch.mp4">Watch the film.</a> An illustration made with code, not a recording of the app.</sub>
 </p>
 
